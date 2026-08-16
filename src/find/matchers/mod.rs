@@ -583,6 +583,8 @@ enum Predicate {
     Depth,
     Mount,
     Sorted,
+    Warn,
+    NoWarn,
     MaxDepth,
     MinDepth,
     Help,
@@ -669,6 +671,8 @@ const PREDICATES: &[(&str, Predicate)] = &[
     ("-mount", Predicate::Mount),
     ("-xdev", Predicate::Mount),
     ("-sorted", Predicate::Sorted),
+    ("-warn", Predicate::Warn),
+    ("-nowarn", Predicate::NoWarn),
     ("-maxdepth", Predicate::MaxDepth),
     ("-mindepth", Predicate::MinDepth),
     ("-help", Predicate::Help),
@@ -737,6 +741,58 @@ fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
     }
 }
 
+fn is_global_option(predicate: Predicate) -> bool {
+    matches!(
+        predicate,
+        Predicate::Depth
+            | Predicate::Files0From
+            | Predicate::Help
+            | Predicate::IgnoreReaddirRace
+            | Predicate::MaxDepth
+            | Predicate::MinDepth
+            | Predicate::Mount
+            | Predicate::NoIgnoreReaddirRace
+            | Predicate::NoLeaf
+            | Predicate::Sorted
+            | Predicate::Version
+    )
+}
+
+fn is_testing_criterion(predicate: Predicate) -> bool {
+    !is_global_option(predicate)
+        && !matches!(
+            predicate,
+            Predicate::DayStart
+                | Predicate::Follow
+                | Predicate::RegexType
+                | Predicate::Warn
+                | Predicate::NoWarn
+                | Predicate::Not
+                | Predicate::And
+                | Predicate::Or
+                | Predicate::Comma
+                | Predicate::OpenParen
+                | Predicate::CloseParen
+        )
+}
+
+fn is_warnable_global_option(predicate: Predicate) -> bool {
+    is_global_option(predicate) && !matches!(predicate, Predicate::Help | Predicate::Version)
+}
+
+fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, config: &Config) {
+    if config.warnings_enabled && is_warnable_global_option(predicate) {
+        if let Some(previous) = &config.last_non_option {
+            eprintln!(
+                "find: warning: you have specified the global option {argument} after the argument \
+                 {previous}, but global options are not positional, i.e., {argument} \
+                 affects tests specified before it as well as those specified after it.  Please \
+                 specify global options before other arguments."
+            );
+        }
+    }
+}
+
 /// The main "translate command-line args into a matcher" function. Will call
 /// itself recursively if it encounters an opening bracket. A successful return
 /// consists of a tuple containing the new index into the args array to use (if
@@ -770,6 +826,8 @@ fn build_matcher_tree(
     let mut seen_expression_token = false;
     while i < args.len() {
         let predicate = lookup_predicate(args[i]);
+        let argument = args[i];
+        warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;
         if !matches!(predicate, Predicate::Files0From) {
             seen_expression_token = true;
@@ -1285,18 +1343,15 @@ fn build_matcher_tree(
                 Some(TrueMatcher.into_box())
             }
             Predicate::Depth => {
-                // TODO add warning if it appears after actual testing criterion
                 config.depth_first = true;
                 config.explicit_depth = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Mount => {
-                // TODO add warning if it appears after actual testing criterion
                 config.same_file_system = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Sorted => {
-                // TODO add warning if it appears after actual testing criterion
                 config.sorted_output = true;
                 Some(TrueMatcher.into_box())
             }
@@ -1323,6 +1378,14 @@ fn build_matcher_tree(
             Predicate::Version => {
                 config.version_requested = true;
                 None
+            }
+            Predicate::Warn => {
+                config.warnings_enabled = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::NoWarn => {
+                config.warnings_enabled = false;
+                Some(TrueMatcher.into_box())
             }
             Predicate::Files0From => {
                 if i >= args.len() - 1 {
@@ -1394,6 +1457,9 @@ fn build_matcher_tree(
             } else {
                 top_level_matcher.new_and_condition(submatcher);
             }
+        }
+        if is_testing_criterion(predicate) {
+            config.last_non_option = Some(argument.to_string());
         }
     }
     if let Some(open_bracket_index) = open_bracket {
