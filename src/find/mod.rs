@@ -198,21 +198,13 @@ struct Files0Paths {
 }
 
 impl Files0Paths {
-    /// Open the source named by `-files0-from`; `-` means standard input.
-    fn open(name: &str) -> Result<Self, Box<dyn Error>> {
-        let (reader, source): (Box<dyn BufRead>, _) = if name == "-" {
-            (Box::new(io::stdin().lock()), "(standard input)".to_string())
-        } else {
-            let file = std::fs::File::open(name)
-                .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
-            (Box::new(BufReader::new(file)), name.to_string())
-        };
-        Ok(Self {
+    fn new(reader: Box<dyn BufRead>, source: String) -> Self {
+        Self {
             reader,
             source,
             position: 0,
             skipped_empty: false,
-        })
+        }
     }
 }
 
@@ -379,23 +371,34 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                  with -ok, -okdir",
             ));
         }
-        #[cfg(unix)]
-        if name != "-" && config.interactive_exec {
+        let reader: Box<dyn BufRead> = if name == "-" {
+            Box::new(io::stdin().lock())
+        } else {
             let file = std::fs::File::open(name)
                 .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
 
-            if is_file_stdin(&file)? {
+            #[cfg(unix)]
+            if config.interactive_exec && is_file_stdin(&file)? {
                 return Err(format!(
                     "when -ok or -okdir is in use, the option \
-                    -files0-from cannot also read from standard input, but the \
-                    file ('{}') used for -files0-from appears to refer to the same \
-                    file as the standard input",
+            -files0-from cannot also read from standard input, but the \
+            file ('{}') used for -files0-from appears to refer to the same \
+            file as the standard input",
                     name
                 )
                 .into());
             }
-        }
-        files0_paths = Some(Files0Paths::open(name)?);
+
+            Box::new(BufReader::new(file))
+        };
+
+        let source = if name == "-" {
+            "(standard input)".to_string()
+        } else {
+            name.to_string()
+        };
+
+        files0_paths = Some(Files0Paths::new(reader, source));
         paths.clear();
     }
     Ok(ParsedInfo {
