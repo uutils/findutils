@@ -1673,6 +1673,9 @@ fn xargs_command() -> clap::Command {
             Arg::new(options::MAX_LINES_L)
                 .short('l')
                 .num_args(0..=1)
+                // Like GNU getopt, only an attached value (`-l2`) is the
+                // option's: in `xargs -l echo`, echo is the command.
+                .require_equals(true)
                 // Without a value the option still needs an index to be ordered
                 // against -L, -n and -I.
                 .default_missing_value("1")
@@ -1963,6 +1966,20 @@ mod tests {
             ["xargs", "--arg-f", "-e-file"]
         );
         assert_eq!(rewrite(&["xargs", "--", "-ecd"]), ["xargs", "--", "-ecd"]);
+    }
+
+    #[test]
+    fn attach_short_equals_rewrites_attached_max_lines() {
+        assert_eq!(
+            rewrite(&["xargs", "-l2", "echo"]),
+            ["xargs", "-l=2", "echo"]
+        );
+        assert_eq!(rewrite(&["xargs", "-tl2"]), ["xargs", "-t", "-l=2"]);
+        assert_eq!(rewrite(&["xargs", "-0l2"]), ["xargs", "-0", "-l=2"]);
+        assert_eq!(rewrite(&["xargs", "-l", "echo"]), ["xargs", "-l", "echo"]);
+        assert_eq!(rewrite(&["xargs", "-lt"]), ["xargs", "-l=t"]);
+        assert_eq!(rewrite(&["xargs", "-n", "-l2"]), ["xargs", "-n", "-l2"]);
+        assert_eq!(rewrite(&["xargs", "echo", "-l2"]), ["xargs", "echo", "-l2"]);
     }
 
     #[test]
