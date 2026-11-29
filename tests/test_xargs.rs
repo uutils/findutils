@@ -134,6 +134,26 @@ fn xargs_replace_empty_input() {
 }
 
 #[test]
+fn xargs_replace_attached_argument() {
+    // GNU accepts -iARG as a short form of -I ARG.
+    ucmd()
+        .args(&["-iARG", "echo", "ARG"])
+        .pipe_in("123\n")
+        .succeeds()
+        .stdout_only("123\n");
+    ucmd()
+        .args(&["-i=ARG", "echo", "ARG"])
+        .pipe_in("123\n")
+        .succeeds()
+        .stdout_only("123\n");
+    ucmd()
+        .args(&["-i", "echo", "{}"])
+        .pipe_in("123\n")
+        .succeeds()
+        .stdout_only("123\n");
+}
+
+#[test]
 fn xargs_max_args() {
     ucmd()
         .args(&["-n2"])

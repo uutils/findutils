@@ -1184,6 +1184,21 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
 }
 
 fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
+    // GNU accepts `-iARG` as a short form of `-I ARG`, but clap's optional
+    // value for `-i` requires `-i=ARG`. Normalize the attached form before
+    // parsing while leaving a bare `-i` unchanged.
+    let normalized: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            if arg.starts_with("-i") && arg.len() > 2 && !arg.starts_with("-i=") {
+                format!("-i={}", &arg[2..])
+            } else {
+                (*arg).to_string()
+            }
+        })
+        .collect();
+    let args: Vec<&str> = normalized.iter().map(String::as_str).collect();
+
     let matches = clap::Command::new("xargs")
         .version(crate_version!())
         .args_override_self(true)
