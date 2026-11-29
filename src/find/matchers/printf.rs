@@ -489,9 +489,9 @@ fn format_dirname(path: &Path) -> Cow<'_, str> {
         use std::os::unix::ffi::OsStrExt;
 
         let bytes = path.as_os_str().as_bytes();
-        // One character followed only by two or more slashes (".//", "///") is
-        // cut at its last slash, keeping the others.
-        if bytes.len() > 2 && bytes[1..].iter().all(|&b| b == b'/') {
+        // One character followed only by slashes ("a/", ".//", "//") is cut at
+        // its last slash, keeping the others.
+        if bytes.len() >= 2 && bytes[1..].iter().all(|&b| b == b'/') {
             return String::from_utf8_lossy(&bytes[..bytes.len() - 1]);
         }
         // A path of only slashes (the root) has nothing before it.
@@ -949,13 +949,15 @@ mod tests {
         for (path, expected) in [
             ("", ""),
             ("/", ""),
-            ("//", ""),
+            ("//", "/"),
             ("/a", ""),
             ("//a", "/"),
             ("/a/", ""),
             (".", "."),
             ("a", "."),
-            ("a/", "."),
+            ("a/", "a"),
+            ("a//", "a/"),
+            ("ab/", "."),
             ("a/b", "a"),
             ("a//b", "a/"),
             ("a//b//", "a/"),

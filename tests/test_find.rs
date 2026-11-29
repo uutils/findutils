@@ -2489,6 +2489,24 @@ fn find_printf_basename_keeps_spelling_of_starting_point() {
              [./] [./]\n",
         );
 
+    // GNU cuts a one-character name followed by slashes at its last slash.
+    let temp_dir = Builder::new().prefix("find_printf_h_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[
+            "d/",
+            "d//",
+            "//",
+            "-maxdepth",
+            "0",
+            "-printf",
+            "[%h] [%f]\n",
+        ])
+        .succeeds()
+        .no_stderr()
+        .stdout_is("[d] [d/]\n[d/] [d/]\n[/] [/]\n");
+
     // Entries below a starting point still print their own name.
     ucmd()
         .args(&["test_data/simple/", "-name", "abbbc", "-printf", "%f\n"])
