@@ -2037,6 +2037,24 @@ fn find_newer_missing_reference_names_it() {
 }
 
 #[test]
+fn find_output_file_error_names_it() {
+    for action in [
+        &["-fprint"][..],
+        &["-fprint0"],
+        &["-fls"],
+        &["-fprintf", "%p\\n"],
+    ] {
+        let mut args = vec!["test_data/simple", action[0], "test_data/no_such_dir/out"];
+        args.extend_from_slice(&action[1..]);
+        ucmd()
+            .args(&args)
+            .fails_with_code(1)
+            .stderr_contains("find: test_data/no_such_dir/out: ")
+            .no_stdout();
+    }
+}
+
+#[test]
 fn find_samefile() {
     let temp_dir = Builder::new().prefix("find_samefile_").tempdir().unwrap();
     let temp_dir_path = temp_dir.path().to_str().unwrap();
