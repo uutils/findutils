@@ -1935,4 +1935,25 @@ mod tests {
 
         assert_eq!(rc, 0);
     }
+
+    /// `report_walk_error` with a known path must render the GNU-style
+    /// `find: 'path': message` diagnostic (errno suffix stripped).
+    #[test]
+    fn report_walk_error_with_path() {
+        let error = matchers::WalkError::from(io::Error::from_raw_os_error(2));
+        report_walk_error(&error, Some(std::path::Path::new("some/vanished/path")));
+        // The diagnostic goes to stderr; the assertion is that the call
+        // exercises the `Some(path)` arm without panicking.
+    }
+
+    /// `report_walk_error` with an unknown path must render the path-less
+    /// `find: message` diagnostic (the `None` arm). This is the branch that
+    /// the -ls/-fls stat-failure refactor shares with the walker path.
+    #[test]
+    fn report_walk_error_without_path() {
+        let error = matchers::WalkError::from(io::Error::from_raw_os_error(2));
+        report_walk_error(&error, None);
+        // The diagnostic goes to stderr; the assertion is that the call
+        // exercises the `None` arm without panicking.
+    }
 }
