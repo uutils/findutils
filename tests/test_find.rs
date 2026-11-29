@@ -3224,3 +3224,18 @@ fn path_separator_other_values_keep_the_native_separator() {
         .succeeds()
         .stdout_only(fix_up_slashes("test_data/depth/1/2/f2\n"));
 }
+
+#[test]
+#[cfg(windows)]
+fn path_separator_slash_leaves_verbatim_paths_alone() {
+    // A canonicalized start point comes back as `\\?\C:\...`, where `/` is
+    // not a separator, so the walk keeps `\` throughout.
+    let root = fs::canonicalize("test_data/depth/1").unwrap();
+    let root = root.to_str().unwrap();
+    assert!(root.starts_with(r"\\?\"));
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&[root, "-name", "f2"])
+        .succeeds()
+        .stdout_only(format!("{root}\\2\\f2\n"));
+}
