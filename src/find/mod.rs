@@ -700,6 +700,19 @@ mod tests {
 
     use super::*;
 
+    /// Returns true when the test suite is running as root. Root bypasses
+    /// permission checks, so a few tests that assert on "permission denied"
+    /// behaviour cannot run meaningfully and are skipped in that case.
+    #[cfg(unix)]
+    fn is_root() -> bool {
+        nix::unistd::Uid::effective().is_root()
+    }
+
+    #[cfg(not(unix))]
+    fn is_root() -> bool {
+        false
+    }
+
     #[cfg(windows)]
     /// Windows-only bodge for converting between path separators.
     pub fn fix_up_slashes(path: &str) -> String {
@@ -1512,6 +1525,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn test_no_permission_file_error() {
         use std::{path::Path, process::Command};
+
+        // Running as root bypasses permission checks, so a 000-mode directory
+        // is still readable and the expected error never occurs. Skip in that
+        // case (this is an environment limitation, not a code defect).
+        if is_root() {
+            return;
+        }
 
         let path = Path::new("./test_data/no_permission");
         let _result = fs::create_dir(path);

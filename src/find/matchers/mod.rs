@@ -1392,6 +1392,19 @@ mod tests {
     use crate::find::tests::fix_up_slashes;
     use crate::find::tests::FakeDependencies;
 
+    /// Returns true when the test suite is running as root. Root bypasses
+    /// permission checks, so a few tests that assert on "permission denied"
+    /// behaviour cannot run meaningfully and are skipped in that case.
+    #[cfg(unix)]
+    fn is_root() -> bool {
+        nix::unistd::Uid::effective().is_root()
+    }
+
+    #[cfg(not(unix))]
+    fn is_root() -> bool {
+        false
+    }
+
     /// Helper function for tests to get a [WalkEntry] object. root should
     /// probably be a string starting with `test_data/` (cargo's tests run with
     /// a working directory set to the root findutils folder).
@@ -2402,6 +2415,18 @@ mod tests {
         // who could otherwise create (and truncate) any file.
         let result = get_or_create_file("test_data/no_such_dir/get_or_create_file_test");
         assert!(result.is_err());
+
+        // test error when file no permission
+        #[cfg(unix)]
+        {
+            // Running as root bypasses permission checks, so writing to
+            // /etc/shadow succeeds and the expected error never occurs.
+            // Skip in that case (environment limitation, not a code defect).
+            if !is_root() {
+                let result = get_or_create_file("/etc/shadow");
+                assert!(result.is_err());
+            }
+        }
 
         let _ = fs::remove_file("test_data/get_or_create_file_test");
     }
