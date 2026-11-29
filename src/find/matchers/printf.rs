@@ -489,17 +489,29 @@ fn format_dirname(path: &Path) -> Cow<'_, str> {
         use std::os::unix::ffi::OsStrExt;
 
         let bytes = path.as_os_str().as_bytes();
-        // One character followed only by two or more slashes (".//", "///") is
-        // cut at its last slash, keeping the others.
-        if bytes.len() > 2 && bytes[1..].iter().all(|&b| b == b'/') {
-            return String::from_utf8_lossy(&bytes[..bytes.len() - 1]);
-        }
-        // A path of only slashes (the root) has nothing before it.
-        let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
+        if bytes.is_empty() {
             return "".into();
+        }
+        // A path consisting solely of slashes has its leading slashes except
+        // the last one ("/" has none -> "", "//" -> "/", "///" -> "//").
+        let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
+            return if bytes.len() <= 1 {
+                "".into()
+            } else {
+                String::from_utf8_lossy(&bytes[..bytes.len() - 1])
+            };
         };
         match bytes[..last].iter().rposition(|&b| b == b'/') {
-            None => ".".into(),
+            None => {
+                // Single-component path ("d", "d/", "d//", ".//"). If it has no
+                // slashes at all, GNU find expands %h to ".". If it ends with
+                // slashes, it is cut at its last slash ("d/" -> "d", ".//" -> "./").
+                if bytes.len() == last + 1 {
+                    ".".into()
+                } else {
+                    String::from_utf8_lossy(&bytes[..bytes.len() - 1])
+                }
+            }
             Some(slash) => String::from_utf8_lossy(&bytes[..slash]),
         }
     }
@@ -949,13 +961,16 @@ mod tests {
         for (path, expected) in [
             ("", ""),
             ("/", ""),
-            ("//", ""),
+            ("//", "/"),
             ("/a", ""),
             ("//a", "/"),
             ("/a/", ""),
             (".", "."),
             ("a", "."),
-            ("a/", "."),
+            ("a/", "a"),
+            ("d/", "d"),
+            ("d//", "d/"),
+            ("foo/", "foo"),
             ("a/b", "a"),
             ("a//b", "a/"),
             ("a//b//", "a/"),
