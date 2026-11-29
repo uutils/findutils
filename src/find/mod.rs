@@ -713,6 +713,32 @@ mod tests {
         false
     }
 
+    /// Run `f` with the process's real stderr (fd 2) redirected into a pipe and
+    /// return everything it wrote. Used to assert on the exact GNU-style
+    /// diagnostic text emitted by `report_walk_error` / `report_stat_failure`
+    /// (which write to `std::io::stderr()`, bypassing libtest's capture).
+    #[cfg(unix)]
+    fn capture_stderr<F: FnOnce()>(f: F) -> String {
+        use std::io::Read;
+        use std::os::unix::io::FromRawFd;
+        let mut fds = [0 as uucore::libc::c_int; 2];
+        unsafe { uucore::libc::pipe(fds.as_mut_ptr()) };
+        let read_fd = fds[0];
+        let write_fd = fds[1];
+        // Preserve the real stderr so we can restore it afterwards.
+        let saved = unsafe { uucore::libc::dup(2) };
+        unsafe { uucore::libc::dup2(write_fd, 2) };
+        f();
+        // Restore stderr before reading so we never swallow other output.
+        unsafe { uucore::libc::dup2(saved, 2) };
+        unsafe { uucore::libc::close(saved) };
+        unsafe { uucore::libc::close(write_fd) };
+        let mut file = unsafe { std::fs::File::from_raw_fd(read_fd) };
+        let mut buf = Vec::new();
+        let _ = file.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
     #[cfg(windows)]
     /// Windows-only bodge for converting between path separators.
     pub fn fix_up_slashes(path: &str) -> String {
@@ -1957,23 +1983,57 @@ mod tests {
     }
 
     /// `report_walk_error` with a known path must render the GNU-style
-    /// `find: 'path': message` diagnostic (errno suffix stripped).
+    /// `find: 'path': message` diagnostic (errno suffix stripped). We capture
+    /// the real stderr and assert on the exact text so this is a positive
+    /// check that the `Some(path)` arm actually ran (not merely "did not
+    /// panic").
+    #[cfg(unix)]
     #[test]
     fn report_walk_error_with_path() {
         let error = matchers::WalkError::from(io::Error::from_raw_os_error(2));
-        report_walk_error(&error, Some(std::path::Path::new("some/vanished/path")));
-        // The diagnostic goes to stderr; the assertion is that the call
-        // exercises the `Some(path)` arm without panicking.
+        let err = capture_stderr(|| {
+            report_walk_error(&error, Some(std::path::Path::new("some/vanished/path")));
+        });
+        assert!(
+            err.contains("'some/vanished/path'"),
+            "expected path in diagnostic, got: {err:?}"
+        );
+        // The diagnostic is prefixed with the program name (argv[0] basename).
+        assert!(
+            err.contains("findutils"),
+            "expected program prefix in diagnostic, got: {err:?}"
+        );
+        // The strerror text for ENOENT must be present (errno suffix stripped
+        // but the human message retained).
+        assert!(
+            err.contains("No such file"),
+            "expected strerror text in diagnostic, got: {err:?}"
+        );
     }
 
     /// `report_walk_error` with an unknown path must render the path-less
     /// `find: message` diagnostic (the `None` arm). This is the branch that
-    /// the -ls/-fls stat-failure refactor shares with the walker path.
+    /// the -ls/-fls stat-failure refactor shares with the walker path. We
+    /// capture stderr and assert the path-less form is produced.
+    #[cfg(unix)]
     #[test]
     fn report_walk_error_without_path() {
         let error = matchers::WalkError::from(io::Error::from_raw_os_error(2));
-        report_walk_error(&error, None);
-        // The diagnostic goes to stderr; the assertion is that the call
-        // exercises the `None` arm without panicking.
+        let err = capture_stderr(|| {
+            report_walk_error(&error, None);
+        });
+        assert!(
+            err.contains("findutils"),
+            "expected program prefix in diagnostic, got: {err:?}"
+        );
+        assert!(
+            err.contains("No such file"),
+            "expected strerror text in diagnostic, got: {err:?}"
+        );
+        // The path-less form must NOT contain a quoted path segment.
+        assert!(
+            !err.contains("': '"),
+            "path-less diagnostic must not embed a quoted path, got: {err:?}"
+        );
     }
 }
