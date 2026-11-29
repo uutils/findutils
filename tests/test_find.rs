@@ -2497,6 +2497,24 @@ fn find_printf_basename_keeps_spelling_of_starting_point() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_printf_dirname_single_component_and_root_slashes() {
+    let temp_dir = Builder::new().prefix("find_issue_1071_").tempdir().unwrap();
+    let d = temp_dir.path().join("d");
+    std::fs::create_dir(&d).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["d/", "//", "-maxdepth", "0", "-printf", "[%h] [%f]\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_is(
+            "[d] [d/]\n\
+             [/] [/]\n",
+        );
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn find_fprintf_reports_write_error() {
     let result = ucmd()
