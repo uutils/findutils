@@ -109,7 +109,7 @@ impl Ls {
 
         match writeln!(
             out,
-            " {:<4} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
+            "{:>9} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
             inode_number,
             number_of_blocks,
             permission,
@@ -180,7 +180,7 @@ impl Ls {
 
         match writeln!(
             out,
-            " {:<4} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
+            "{:>9} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
             inode_number,
             number_of_blocks,
             permission,

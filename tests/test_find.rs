@@ -2715,6 +2715,31 @@ fn find_ls_shows_allocated_blocks_and_link_target() {
 
 #[test]
 #[cfg(unix)]
+fn find_ls_inode_column_is_right_aligned() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = Builder::new().prefix("find_ls_inode").tempdir().unwrap();
+    let file = temp_dir.path().join("plain");
+    File::create(&file).unwrap();
+
+    let metadata = fs::metadata(&file).unwrap();
+    // the inode number fills 9 columns, right-aligned, and starts the line
+    let expected = format!(
+        "{:>9} {:>6} ",
+        metadata.ino(),
+        metadata.blocks().div_ceil(2)
+    );
+
+    let result = ucmd().args(&[file.to_str().unwrap(), "-ls"]).succeeds();
+    assert!(
+        result.stdout_str().starts_with(&expected),
+        "{:?} does not start with {expected:?}",
+        result.stdout_str()
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn find_ls_shows_device_numbers() {
     use std::os::unix::fs::MetadataExt;
     use uucore::libc::{dev_t, major, minor};
