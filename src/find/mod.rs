@@ -703,14 +703,9 @@ mod tests {
     /// Returns true when the test suite is running as root. Root bypasses
     /// permission checks, so a few tests that assert on "permission denied"
     /// behaviour cannot run meaningfully and are skipped in that case.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn is_root() -> bool {
         nix::unistd::Uid::effective().is_root()
-    }
-
-    #[cfg(not(unix))]
-    fn is_root() -> bool {
-        false
     }
 
     /// Run `f` with the process's real stderr (fd 2) redirected into a pipe and

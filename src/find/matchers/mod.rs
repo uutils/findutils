@@ -1400,11 +1400,6 @@ mod tests {
         nix::unistd::Uid::effective().is_root()
     }
 
-    #[cfg(not(unix))]
-    fn is_root() -> bool {
-        false
-    }
-
     /// Helper function for tests to get a [WalkEntry] object. root should
     /// probably be a string starting with `test_data/` (cargo's tests run with
     /// a working directory set to the root findutils folder).
