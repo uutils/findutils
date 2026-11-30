@@ -459,10 +459,10 @@ fn process_dir(
     }
 
     let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
+    // This is implemented for -execdir +.
     if let Some(dir) = current_dir.take() {
         matcher.finished_dir(dir.as_path(), &mut matcher_io);
     }
-    // This is implemented for -execdir +.
     match matcher_io.exit_code() {
         0 => {}
         code => ret = code,
