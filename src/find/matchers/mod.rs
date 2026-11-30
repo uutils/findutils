@@ -257,6 +257,20 @@ impl StdoutErrors {
     }
 }
 
+/// Report an entry whose metadata could not be read (e.g. it vanished between
+/// the directory read and now), the way GNU find does: one `find: 'path': ...`
+/// diagnostic and exit status 1, then carry on.  With `-ignore_readdir_race` a
+/// vanished entry is not an error, so stay silent (as `-delete` does).
+pub(crate) fn report_stat_failure(error: &WalkError, path: &Path, matcher_io: &mut MatcherIO) {
+    if matcher_io.ignore_readdir_race() && error.is_not_found() {
+        return;
+    }
+    // Reuse the exact walker diagnostic format (see `find::report_walk_error`)
+    // so `-ls`/`-fls` stat failures read identically to walk errors.
+    crate::find::report_walk_error(error, Some(path));
+    matcher_io.set_exit_code(1);
+}
+
 /// A basic interface that can be used to determine whether a directory entry
 /// is what's being searched for. To a first order approximation, find consists
 /// of building a chain of Matcher objects, and then walking a directory tree,
@@ -1378,6 +1392,14 @@ mod tests {
     use crate::find::tests::fix_up_slashes;
     use crate::find::tests::FakeDependencies;
 
+    /// Returns true when the test suite is running as root. Root bypasses
+    /// permission checks, so a few tests that assert on "permission denied"
+    /// behaviour cannot run meaningfully and are skipped in that case.
+    #[cfg(unix)]
+    fn is_root() -> bool {
+        nix::unistd::Uid::effective().is_root()
+    }
+
     /// Helper function for tests to get a [WalkEntry] object. root should
     /// probably be a string starting with `test_data/` (cargo's tests run with
     /// a working directory set to the root findutils folder).
@@ -2389,6 +2411,63 @@ mod tests {
         let result = get_or_create_file("test_data/no_such_dir/get_or_create_file_test");
         assert!(result.is_err());
 
+        // test error when file no permission
+        #[cfg(unix)]
+        {
+            // Running as root bypasses permission checks, so writing to
+            // /etc/shadow succeeds and the expected error never occurs.
+            // Skip in that case (environment limitation, not a code defect).
+            if !is_root() {
+                let result = get_or_create_file("/etc/shadow");
+                assert!(result.is_err());
+            }
+        }
+
         let _ = fs::remove_file("test_data/get_or_create_file_test");
+    }
+
+    /// `-ls`/`-fls` on an entry whose metadata cannot be read (it vanished
+    /// between the directory read and now) must report a GNU-style
+    /// `find: 'path': ...` diagnostic, set exit status 1, and still report a
+    /// match (the entry is printed-as-error, not silently dropped). This
+    /// exercises the new stat-failure branch in `Ls::print` and the shared
+    /// `report_stat_failure` helper.
+    #[cfg(unix)]
+    #[test]
+    fn ls_matches_reports_stat_failure() {
+        let deps = FakeDependencies::new();
+        let mut matcher_io = deps.new_matcher_io();
+
+        // A path that does not exist: `symlink_metadata` fails with ENOENT,
+        // so `Ls::print` takes the stat-failure branch.
+        let vanished = WalkEntry::new("test_data/this/path/does/not/exist", 0, Follow::Never);
+        let ls = Ls::new(None);
+
+        // `-ls` always reports a match, even when it could not stat the entry.
+        assert!(ls.matches(&vanished, &mut matcher_io));
+
+        // The diagnostic is written to stderr (not the fake stdout), and the
+        // exit code is bumped to 1 to signal the failure.
+        assert_eq!(matcher_io.exit_code(), 1);
+        // No listing was written to stdout for the vanished entry.
+        assert_eq!(deps.get_output_as_string(), "");
+    }
+
+    /// With `-ignore_readdir_race`, a vanished entry is not an error: the
+    /// stat-failure branch must stay silent and leave the exit code at 0.
+    #[cfg(unix)]
+    #[test]
+    fn ls_matches_stat_failure_ignored_under_ignore_readdir_race() {
+        let deps = FakeDependencies::new();
+        let mut matcher_io = deps.new_matcher_io();
+        matcher_io.set_ignore_readdir_race(true);
+
+        let vanished = WalkEntry::new("test_data/this/path/does/not/exist", 0, Follow::Never);
+        let ls = Ls::new(None);
+
+        assert!(ls.matches(&vanished, &mut matcher_io));
+        // No error, no exit-code bump.
+        assert_eq!(matcher_io.exit_code(), 0);
+        assert_eq!(deps.get_output_as_string(), "");
     }
 }
