@@ -372,6 +372,27 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     })
 }
 
+#[cfg(unix)]
+fn device_num(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.dev())
+}
+
+#[cfg(not(unix))]
+fn device_num(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// Whether walkdir left `entry` unvisited because `-xdev` stops at it.
+fn is_other_file_system(entry: &WalkEntry, root_device: Option<u64>) -> bool {
+    match root_device {
+        Some(root) if entry.depth() > 0 && entry.file_type().is_dir() => {
+            device_num(entry.path()).is_some_and(|dev| dev != root)
+        }
+        _ => false,
+    }
+}
+
 fn process_dir(
     dir: &str,
     config: &Config,
@@ -398,6 +419,10 @@ fn process_dir(
     }
 
     let mut ret = 0;
+    let root_device = config
+        .same_file_system
+        .then(|| device_num(dir.as_ref()))
+        .flatten();
 
     // Slightly yucky loop handling here :-(. See docs for
     // WalkDirIterator::skip_current_dir for explanation.
@@ -451,7 +476,13 @@ fn process_dir(
                 // -prune does nothing under -depth: the directory's contents
                 // have already been visited, and skipping now would skip the
                 // rest of its parent instead.
-                if matcher_io.should_skip_current_dir() && !config.depth_first {
+                // With -xdev, walkdir yields a mount point but does not
+                // descend into it, so skipping would skip the rest of its
+                // parent instead.
+                if matcher_io.should_skip_current_dir()
+                    && !config.depth_first
+                    && !is_other_file_system(&entry, root_device)
+                {
                     it.skip_current_dir();
                 }
             }
@@ -690,6 +721,22 @@ mod tests {
     use crate::find::matchers::MatcherIO;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_skips_only_directories_that_xdev_descends_into() {
+        let entry = |path: &str, depth| WalkEntry::new(path, depth, Follow::Never);
+        let root = device_num(std::path::Path::new("test_data/simple")).unwrap();
+        let subdir = entry("test_data/simple/subdir", 1);
+        let file = entry("test_data/simple/abbbc", 1);
+        let start = entry("test_data/simple", 0);
+
+        assert!(!is_other_file_system(&subdir, None));
+        assert!(!is_other_file_system(&subdir, Some(root)));
+        assert!(is_other_file_system(&subdir, Some(root.wrapping_add(1))));
+        assert!(!is_other_file_system(&file, Some(root.wrapping_add(1))));
+        assert!(!is_other_file_system(&start, Some(root.wrapping_add(1))));
+    }
 
     #[cfg(windows)]
     /// Windows-only bodge for converting between path separators.
