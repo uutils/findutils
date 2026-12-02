@@ -1718,6 +1718,42 @@ fn find_mount_xdev() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn find_xdev_prune_mount_point_keeps_walking_parent() {
+    use std::os::unix::fs::MetadataExt;
+
+    // /proc has to be its own mount for -xdev to stop at it.
+    let (Ok(root), Ok(proc)) = (fs::metadata("/"), fs::metadata("/proc")) else {
+        return;
+    };
+    if root.dev() == proc.dev() {
+        return;
+    }
+
+    let all = ucmd()
+        .args(&["/", "-maxdepth", "1", "-xdev", "-print"])
+        .succeeds()
+        .stdout_move_str();
+    let pruned = ucmd()
+        .args(&[
+            "/",
+            "-maxdepth",
+            "1",
+            "-xdev",
+            "-name",
+            "proc",
+            "-prune",
+            "-o",
+            "-print",
+        ])
+        .succeeds()
+        .stdout_move_str();
+
+    let expected: Vec<&str> = all.lines().filter(|line| *line != "/proc").collect();
+    assert_eq!(pruned.lines().collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn find_accessible() {
     ucmd()
         .args(&["test_data", "-readable"])
