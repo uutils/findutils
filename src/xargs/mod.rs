@@ -21,6 +21,7 @@ use std::{
 
 use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
 use uucore::error::strip_errno;
+use uucore::os_str_as_bytes_lossy;
 use uucore::quoting_style::locale_aware_shell_escape;
 
 #[cfg(unix)]
@@ -177,6 +178,40 @@ impl Clone for LimiterCollection {
                 .collect(),
         }
     }
+}
+
+/// Turns the bytes of an input item into an argument. They are passed on
+/// unchanged where the platform allows arbitrary bytes in arguments.
+fn os_string_from_input(bytes: Vec<u8>) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(&bytes).into_owned().into()
+    }
+}
+
+/// Replaces every occurrence of `pattern` in `arg` with `replacement`,
+/// working on bytes so that arguments that are not valid UTF-8 survive.
+fn replace_in_os_str(arg: &OsStr, pattern: &str, replacement: &OsStr) -> OsString {
+    let arg = os_str_as_bytes_lossy(arg);
+    let replacement = os_str_as_bytes_lossy(replacement);
+    let pattern = pattern.as_bytes();
+    if pattern.is_empty() {
+        return os_string_from_input(arg.into_owned());
+    }
+    let mut result = Vec::with_capacity(arg.len());
+    let mut rest = &arg[..];
+    while let Some(pos) = rest.windows(pattern.len()).position(|w| w == pattern) {
+        result.extend_from_slice(&rest[..pos]);
+        result.extend_from_slice(&replacement);
+        rest = &rest[pos + pattern.len()..];
+    }
+    result.extend_from_slice(rest);
+    os_string_from_input(result)
 }
 
 #[cfg(windows)]
@@ -487,12 +522,9 @@ impl CommandBuilderOptions {
                 .as_ref()
                 .zip(replacement)
                 .map(|(pattern, replacement)| {
-                    let replacement = replacement.to_string_lossy();
                     initial_args
                         .iter()
-                        .map(|arg| {
-                            OsString::from(arg.to_string_lossy().replace(pattern, &replacement))
-                        })
+                        .map(|arg| replace_in_os_str(arg, pattern, replacement))
                         .collect()
                 });
         let args = replaced_args.as_deref().unwrap_or(initial_args);
@@ -733,12 +765,13 @@ impl CommandBuilder<'_> {
             },
             // Failures end up the way they would with a real `echo`.
             ExecAction::Echo => {
-                let line = command
+                let mut line = command
                     .get_args()
-                    .map(|arg| arg.to_string_lossy())
+                    .map(os_str_as_bytes_lossy)
                     .collect::<Vec<_>>()
-                    .join(" ");
-                match writeln!(io::stdout(), "{line}") {
+                    .join(&b' ');
+                line.push(b'\n');
+                match io::stdout().write_all(&line) {
                     Ok(()) => Ok(CommandResult::Success),
                     Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
                         Err(CommandExecutionError::Killed { signal: SIGPIPE })
@@ -953,7 +986,7 @@ where
         }
 
         Ok(Some(Argument {
-            arg: String::from_utf8_lossy(&result[..]).into_owned().into(),
+            arg: os_string_from_input(result),
             kind: if terminated_by_newline {
                 ArgumentKind::HardTerminated
             } else {
@@ -996,7 +1029,7 @@ where
             buf.pop();
         }
         Ok(Some(Argument {
-            arg: String::from_utf8_lossy(&buf).into_owned().into(),
+            arg: os_string_from_input(buf),
             kind: ArgumentKind::HardTerminated,
         }))
     }
@@ -2004,6 +2037,33 @@ mod tests {
         assert_eq!(
             format_command_line(&command),
             "echo plain 'a b' \"it's\" ''"
+        );
+    }
+
+    #[test]
+    fn replace_in_os_str_replaces_every_occurrence() {
+        assert_eq!(
+            replace_in_os_str(OsStr::new("{}a{}{}"), "{}", OsStr::new("xy")),
+            "xyaxyxy"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::new("abc"), "{}", OsStr::new("xy")),
+            "abc"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_in_os_str_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let replacement = OsStr::from_bytes(b"\xff");
+        assert_eq!(
+            replace_in_os_str(OsStr::new("a{}b"), "{}", replacement).as_bytes(),
+            b"a\xffb"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::from_bytes(b"\xfe{}"), "{}", OsStr::new("c")).as_bytes(),
+            b"\xfec"
         );
     }
 
