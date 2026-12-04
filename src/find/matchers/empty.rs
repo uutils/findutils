@@ -6,8 +6,10 @@
 
 use std::{
     fs::read_dir,
-    io::{stderr, Write},
+    io::{self, stderr, Write},
 };
+
+use uucore::error::strip_errno;
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -20,38 +22,32 @@ impl EmptyMatcher {
 }
 
 impl Matcher for EmptyMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        if file_info.file_type().is_file() {
-            match file_info.metadata() {
-                Ok(meta) => meta.len() == 0,
-                Err(err) => {
-                    writeln!(
-                        &mut stderr(),
-                        "Error getting size for {}: {}",
-                        file_info.path().display(),
-                        err
-                    )
-                    .unwrap();
-                    false
-                }
-            }
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        let result = if file_info.file_type().is_file() {
+            file_info
+                .metadata()
+                .map(|meta| meta.len() == 0)
+                .map_err(io::Error::from)
         } else if file_info.file_type().is_dir() {
-            match read_dir(file_info.path()) {
-                Ok(mut it) => it.next().is_none(),
-                Err(err) => {
-                    writeln!(
-                        &mut stderr(),
-                        "Error getting contents of {}: {}",
-                        file_info.path().display(),
-                        err
-                    )
-                    .unwrap();
-                    false
-                }
-            }
+            read_dir(file_info.path()).map(|mut it| it.next().is_none())
         } else {
+            Ok(false)
+        };
+
+        result.unwrap_or_else(|err| {
+            // Like GNU find, report the error, treat the file as not empty
+            // and exit with status 1.
+            writeln!(
+                &mut stderr(),
+                "{}: '{}': {}",
+                crate::find::program_name(),
+                file_info.path().display(),
+                strip_errno(&err)
+            )
+            .unwrap();
+            matcher_io.set_exit_code(1);
             false
-        }
+        })
     }
 }
 
@@ -158,7 +154,9 @@ mod tests {
         let deps = FakeDependencies::new();
 
         let file_info = get_dir_entry_for(&temp_dir_path, subdir_name);
-        assert!(!matcher.matches(&file_info, &mut deps.new_matcher_io()));
+        let mut matcher_io = deps.new_matcher_io();
+        assert!(!matcher.matches(&file_info, &mut matcher_io));
+        assert_eq!(matcher_io.exit_code(), 1);
 
         // Restore permissions so tempdir can be cleaned up.
         let mut perms = std::fs::metadata(temp_dir.path().join(subdir_name))

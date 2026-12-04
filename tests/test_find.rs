@@ -1000,6 +1000,29 @@ fn empty_files() {
         )));
 }
 
+#[test]
+#[cfg(unix)]
+fn empty_reports_unreadable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_empty_").tempdir().unwrap();
+    let dir = temp_dir.path().join("unreadable");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    // root can still read the directory
+    if fs::read_dir(&dir).is_err() {
+        let dir_path = dir.to_str().unwrap();
+        // Like GNU find, -empty is false for a directory it cannot read,
+        // and the error is reported and makes find exit with status 1.
+        ucmd()
+            .args(&[dir_path, "-maxdepth", "0", "-not", "-empty"])
+            .fails_with_code(1)
+            .stdout_is(format!("{dir_path}\n"))
+            .stderr_is(format!("{PROGRAM}: '{dir_path}': Permission denied\n"));
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Creates the links under test_data/links that the -printf tests read.
 fn create_printf_links() {
     #[cfg(unix)]
