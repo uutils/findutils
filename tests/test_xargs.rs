@@ -655,6 +655,19 @@ fn xargs_exec_verbose() {
 }
 
 #[test]
+#[cfg(unix)]
+fn xargs_verbose_quotes_like_a_shell() {
+    // -t prints the words separated by spaces, quoting only those a shell
+    // would need quoted, not the Rust debug form of the command.
+    ucmd()
+        .args(&["-t", "true", "", "x=1"])
+        .pipe_in("a \"b c\" 'd$e' \"it's\" 'f\tg'\n")
+        .succeeds()
+        .no_stdout()
+        .stderr_is("true '' 'x=1' a 'b c' 'd$e' \"it's\" 'f'$'\\t''g'\n");
+}
+
+#[test]
 fn xargs_unterminated_quote() {
     // The arguments read before the bad quote still reach the command.
     ucmd()
