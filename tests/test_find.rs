@@ -248,6 +248,29 @@ fn expression_diagnostics_do_not_guess_at_two_letter_arguments() {
 }
 
 #[test]
+fn exec_plus_placeholder_errors() {
+    ucmd()
+        .args(&["-exec", "echo", "{}", "{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: Only one instance of {} is supported with -exec ... +\n");
+
+    ucmd()
+        .args(&["-exec", "echo", "a{}b", "{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: Only one instance of {} is supported with -exec ... +\n");
+
+    ucmd()
+        .args(&["-execdir", "echo", "{}x", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is(
+            "find: In '-execdir ... {} +' the '{}' must appear by itself, but you specified '{}x'\n",
+        );
+}
+
+#[test]
 fn multiple_matcher_failure() {
     ucmd()
         .args(&["-type", "fd", "-name", "abbb"])
