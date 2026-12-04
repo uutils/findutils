@@ -957,12 +957,33 @@ fn build_matcher_tree(
             }
             Predicate::Empty => Some(EmptyMatcher::new().into_box()),
             Predicate::Exec => {
+                // The command ends at the first ';', or at a '+' that follows an
+                // argument containing '{}'.
                 let mut arg_index = i + 1;
                 while arg_index < args.len()
                     && args[arg_index] != ";"
-                    && (args[arg_index - 1] != "{}" || args[arg_index] != "+")
+                    && (args[arg_index] != "+" || !args[arg_index - 1].contains("{}"))
                 {
                     arg_index += 1;
+                }
+                if arg_index < args.len() && args[arg_index] == "+" {
+                    let placeholders = args[i + 1..arg_index]
+                        .iter()
+                        .filter(|arg| arg.contains("{}"))
+                        .count();
+                    if placeholders > 1 {
+                        return Err(From::from(format!(
+                            "Only one instance of {{}} is supported with {} ... +",
+                            args[i]
+                        )));
+                    }
+                    if args[arg_index - 1] != "{}" {
+                        return Err(From::from(format!(
+                            "In '{} ... {{}} +' the '{{}}' must appear by itself, but you specified '{}'",
+                            args[i],
+                            args[arg_index - 1]
+                        )));
+                    }
                 }
                 let required_arg = if arg_index < args.len() && args[arg_index] == "+" {
                     3
@@ -986,22 +1007,14 @@ fn build_matcher_tree(
                         SingleExecMatcher::new(executable, exec_args, expression == "-execdir")?
                             .into_box(),
                     ),
-                    "+" => {
-                        if exec_args.iter().filter(|x| matches!(**x, "{}")).count() == 1 {
-                            Some(
-                                MultiExecMatcher::new(
-                                    executable,
-                                    &exec_args[0..exec_args.len() - 1],
-                                    expression == "-execdir",
-                                )?
-                                .into_box(),
-                            )
-                        } else {
-                            return Err(From::from(
-                                "Only one instance of {} is supported with -execdir ... +",
-                            ));
-                        }
-                    }
+                    "+" => Some(
+                        MultiExecMatcher::new(
+                            executable,
+                            &exec_args[0..exec_args.len() - 1],
+                            expression == "-execdir",
+                        )?
+                        .into_box(),
+                    ),
                     _ => unreachable!("Encountered unexpected value {}", args[arg_index]),
                 }
             }
@@ -2083,6 +2096,78 @@ mod tests {
         } else {
             panic!("parsing argument list with more than one {{}} for + should fail");
         }
+    }
+
+    #[test]
+    fn build_top_level_multi_exec_names_the_predicate() {
+        for predicate in ["-exec", "-execdir"] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(&[predicate, "foo", "{}", "{}", "+"], &mut config)
+                .err()
+                .expect("more than one {} with + should fail");
+            assert_eq!(
+                err.to_string(),
+                format!("Only one instance of {{}} is supported with {predicate} ... +")
+            );
+        }
+    }
+
+    #[test]
+    fn build_top_level_multi_exec_counts_embedded_holders() {
+        // An argument containing {} counts as an instance, even when the
+        // {} is not the whole argument, and so does the executable.
+        for args in [
+            &["-exec", "foo", "a{}b", "{}", "+"][..],
+            &["-exec", "foo", "{}", "{}x", "+"][..],
+            &["-exec", "{}", "{}", "+"][..],
+        ] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(args, &mut config)
+                .err()
+                .expect("more than one {} with + should fail");
+            assert_eq!(
+                err.to_string(),
+                "Only one instance of {} is supported with -exec ... +"
+            );
+        }
+    }
+
+    #[test]
+    fn build_top_level_multi_exec_holder_must_stand_alone() {
+        for (args, specified) in [
+            (&["-exec", "foo", "{}x", "+"][..], "{}x"),
+            (&["-exec", "foo", "x{}y", "+"][..], "x{}y"),
+            (&["-exec", "foo", "{}{}", "+"][..], "{}{}"),
+            // The '+' ends the command even if a ';' comes later.
+            (&["-exec", "foo", "{}x", "+", ";"][..], "{}x"),
+        ] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(args, &mut config)
+                .err()
+                .expect("{} not standing alone before + should fail");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "In '-exec ... {{}} +' the '{{}}' must appear by itself, but you specified '{specified}'"
+                )
+            );
+        }
+
+        let mut config = Config::default();
+        let err = build_top_level_matcher(&["-execdir", "foo", "x{}", "+"], &mut config)
+            .err()
+            .expect("{} not standing alone before + should fail");
+        assert_eq!(
+            err.to_string(),
+            "In '-execdir ... {} +' the '{}' must appear by itself, but you specified 'x{}'"
+        );
+    }
+
+    #[test]
+    fn build_top_level_single_exec_allows_embedded_holders() {
+        let mut config = Config::default();
+        build_top_level_matcher(&["-exec", "foo", "a{}b", "{}", ";"], &mut config)
+            .expect("-exec ... ; accepts any number of {}, embedded or not");
     }
 
     #[test]
