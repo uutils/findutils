@@ -15,6 +15,7 @@ use std::{
 
 use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
 use uucore::error::strip_errno;
+use uucore::quoting_style::locale_aware_shell_escape;
 
 #[cfg(unix)]
 use argmax::Command as ExecCommand;
@@ -39,6 +40,16 @@ mod options {
     pub const REPLACE: &str = "replace";
     pub const REPLACE_I: &str = "replace-I";
     pub const VERBOSE: &str = "verbose";
+}
+
+/// Renders a command line the way -t prints it: words separated by spaces,
+/// each quoted only where a shell would need it.
+fn format_command_line(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(locale_aware_shell_escape)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 struct Options {
@@ -560,8 +571,7 @@ impl CommandBuilder<'_> {
         }
 
         if self.options.verbose {
-            let command: &std::process::Command = &command;
-            eprintln!("{command:?}");
+            eprintln!("{}", format_command_line(&command));
         }
 
         let result = match &self.options.action {
@@ -1556,6 +1566,18 @@ mod tests {
         let mut command = xargs_command();
         command.build();
         attach_eof_short_equals(&command, args)
+    }
+
+    #[test]
+    fn format_command_line_quotes_only_where_needed() {
+        let mut command = std::process::Command::new("echo");
+        command
+            .args(["plain", "a b", "it's", ""])
+            .env("VAR", "value");
+        assert_eq!(
+            format_command_line(&command),
+            "echo plain 'a b' \"it's\" ''"
+        );
     }
 
     #[test]
