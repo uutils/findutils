@@ -655,6 +655,49 @@ fn xargs_exec_verbose() {
 }
 
 #[test]
+#[cfg(unix)]
+fn xargs_keeps_non_utf8_bytes() {
+    // Without a command, the items are echoed back unchanged.
+    ucmd()
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz\n");
+
+    ucmd()
+        .args(&["-0", "printf", "%s-"])
+        .pipe_in(b"q\xffz\0".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-d", "x", "printf", "%s-"])
+        .pipe_in(b"q\xffzx".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-I{}", "printf", "%s-", "a{}b"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"aq\xffzb-");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_echo_write_error() {
+    ucmd()
+        .set_stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .pipe_in("a\n")
+        .fails_with_code(123)
+        .stderr_is("echo: write error: No space left on device\n");
+}
+
+#[test]
 fn xargs_unterminated_quote() {
     // The arguments read before the bad quote still reach the command.
     ucmd()
