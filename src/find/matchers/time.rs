@@ -278,6 +278,17 @@ fn signed_age_secs(age: Duration, is_negative: bool) -> i64 {
     }
 }
 
+/// Age in whole minutes for `-amin`, `-cmin` and `-mmin`. A part minute counts
+/// as a whole one, so a file 20 seconds old is 1 minute old.
+fn age_in_minutes(age: Duration, is_negative: bool) -> i64 {
+    let secs = signed_age_secs(age, is_negative);
+    if is_negative {
+        return secs / 60 - 1;
+    }
+    let part_minute = secs % 60 != 0 || age.subsec_nanos() != 0;
+    secs / 60 + i64::from(part_minute)
+}
+
 /// This matcher checks whether a file's accessed|creation|modification time is
 /// {less than | exactly | more than} N days old.
 pub struct FileTimeMatcher {
@@ -394,9 +405,7 @@ impl FileAgeRangeMatcher {
                 e.duration()
             }
         };
-        let age_in_seconds = signed_age_secs(age, is_negative);
-        let age_in_minutes = age_in_seconds / 60 + if is_negative { -1 } else { 0 };
-        Ok(self.minutes.imatches(age_in_minutes))
+        Ok(self.minutes.imatches(age_in_minutes(age, is_negative)))
     }
 
     pub fn new(file_time_type: FileTimeType, minutes: ComparableValue, today_start: bool) -> Self {
@@ -1003,6 +1012,21 @@ mod tests {
             !matcher.matches(&new_file, &mut FakeDependencies::new().new_matcher_io()),
             "The correct situation is that the file reading here cannot be successful."
         );
+    }
+
+    #[test]
+    fn age_in_minutes_counts_part_minute_as_whole() {
+        let secs = Duration::from_secs;
+        assert_eq!(age_in_minutes(Duration::ZERO, false), 0);
+        assert_eq!(age_in_minutes(Duration::from_millis(1), false), 1);
+        assert_eq!(age_in_minutes(secs(20), false), 1);
+        assert_eq!(age_in_minutes(secs(60), false), 1);
+        assert_eq!(age_in_minutes(secs(75), false), 2);
+        assert_eq!(age_in_minutes(secs(150), false), 3);
+        assert_eq!(age_in_minutes(secs(u64::MAX), false), i64::MAX / 60 + 1);
+        // Future times keep the rounding they had before.
+        assert_eq!(age_in_minutes(secs(20), true), -1);
+        assert_eq!(age_in_minutes(secs(75), true), -2);
     }
 
     #[test]
