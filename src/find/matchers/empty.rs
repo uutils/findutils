@@ -37,14 +37,13 @@ impl Matcher for EmptyMatcher {
         result.unwrap_or_else(|err| {
             // Like GNU find, report the error, treat the file as not empty
             // and exit with status 1.
-            writeln!(
+            let _ = writeln!(
                 &mut stderr(),
                 "{}: '{}': {}",
                 crate::find::program_name(),
                 file_info.path().display(),
                 strip_errno(&err)
-            )
-            .unwrap();
+            );
             matcher_io.set_exit_code(1);
             false
         })
