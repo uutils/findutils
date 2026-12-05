@@ -7,7 +7,7 @@ use std::{
     io::{stderr, Write},
 };
 
-use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry};
+use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
 
 #[cfg(windows)]
 fn format_permissions(file_attributes: u32) -> String {
@@ -39,6 +39,24 @@ fn format_permissions(file_attributes: u32) -> String {
 pub struct Ls {
     output_file: Option<File>,
     stdout_errors: StdoutErrors,
+}
+
+/// Print GNU find's one-line diagnostic for an entry whose stat failed and
+/// record the failure in the exit status; the walk carries on with the next
+/// entry, the way GNU find does.
+fn report_stat_failure(e: &WalkError, matcher_io: &mut MatcherIO) {
+    let message = uucore::error::strip_errno(&std::io::Error::from(e));
+    match e.path() {
+        Some(path) => writeln!(
+            &mut stderr(),
+            "{}: '{}': {message}",
+            crate::find::program_name(),
+            path.display()
+        )
+        .unwrap(),
+        None => writeln!(&mut stderr(), "{}: {message}", crate::find::program_name()).unwrap(),
+    }
+    matcher_io.set_exit_code(1);
 }
 
 impl Ls {
@@ -77,7 +95,16 @@ impl Ls {
     ) {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
-        let metadata = file_info.metadata().unwrap();
+        // GNU find prints one diagnostic for an entry whose stat fails (a
+        // file removed after the directory read, a path too long, ...), sets
+        // the exit status to 1 and carries on with the remaining entries.
+        let metadata = match file_info.metadata() {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                report_stat_failure(&e, matcher_io);
+                return;
+            }
+        };
 
         let inode_number = metadata.ino();
         // st_blocks counts 512-byte units; -ls shows 1 KiB ones
@@ -148,7 +175,14 @@ impl Ls {
     ) {
         // Non-Unix targets (Windows, wasm, ...) don't expose inode, owner,
         // group or Unix permission bits, so those columns are left blank.
-        let metadata = file_info.metadata().unwrap();
+        // As on Unix, one diagnostic per entry whose stat fails, exit status 1.
+        let metadata = match file_info.metadata() {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                report_stat_failure(&e, matcher_io);
+                return;
+            }
+        };
 
         let inode_number = 0;
         let size = metadata.len();
