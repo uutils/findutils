@@ -176,7 +176,10 @@ fn os_string_from_input(bytes: Vec<u8>) -> OsString {
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8_lossy(&bytes).into_owned().into()
+        match String::from_utf8(bytes) {
+            Ok(s) => s.into(),
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned().into(),
+        }
     }
 }
 
