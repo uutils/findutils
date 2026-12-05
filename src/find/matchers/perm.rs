@@ -88,6 +88,16 @@ impl PermMatcher {
         let (comparison_type, mode) = parsing::split_comparison_type(pattern);
         let file_pattern = parsing::parse_mode(mode, false).ok_or_else(invalid_mode)?;
         let dir_pattern = parsing::parse_mode(mode, true).ok_or_else(invalid_mode)?;
+        if matches!(comparison_type, ComparisonType::AnyOf) && file_pattern == 0 && dir_pattern == 0
+        {
+            eprintln!(
+                "{}: warning: you have specified a mode pattern {pattern} (which is equivalent to \
+                 /000). The meaning of -perm /000 was changed in 2007 to be consistent with \
+                 -perm -000; that is, while it used to match no files, it now matches all files. \
+                 This warning message will be removed in a future findutils release.",
+                crate::find::program_name()
+            );
+        }
         Ok(Self {
             comparison_type,
             file_pattern,
