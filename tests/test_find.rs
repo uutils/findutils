@@ -262,12 +262,35 @@ fn exec_plus_placeholder_errors() {
         .stderr_is("find: Only one instance of {} is supported with -exec ... +\n");
 
     ucmd()
-        .args(&["-execdir", "echo", "{}x", "+"])
+        .args(&["-execdir", "echo", "{}", "{}", "+"])
         .fails()
         .no_stdout()
-        .stderr_is(
-            "find: In '-execdir ... {} +' the '{}' must appear by itself, but you specified '{}x'\n",
-        );
+        .stderr_is("find: Only one instance of {} is supported with -execdir ... +\n");
+}
+
+#[test]
+fn exec_plus_after_embedded_placeholder_is_an_argument() {
+    // Like GNU find 4.11, a '+' only ends the command right after '{}'.
+    ucmd()
+        .args(&[
+            "test_data/simple",
+            "-maxdepth",
+            "0",
+            "-exec",
+            "echo",
+            "x{}",
+            "+",
+            ";",
+        ])
+        .succeeds()
+        .stdout_is("xtest_data/simple +\n")
+        .no_stderr();
+
+    ucmd()
+        .args(&["-exec", "echo", "x{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: missing argument to `-exec'\n");
 }
 
 #[test]

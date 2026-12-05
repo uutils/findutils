@@ -957,16 +957,19 @@ fn build_matcher_tree(
             }
             Predicate::Empty => Some(EmptyMatcher::new().into_box()),
             Predicate::Exec => {
-                // The command ends at the first ';', or at a '+' that follows an
-                // argument containing '{}'.
+                // The command ends at the first ';', or at a '+' that directly
+                // follows a '{}'. Any other '+' is just an argument.
                 let mut arg_index = i + 1;
                 while arg_index < args.len()
                     && args[arg_index] != ";"
-                    && (args[arg_index] != "+" || !args[arg_index - 1].contains("{}"))
+                    && (args[arg_index - 1] != "{}" || args[arg_index] != "+")
                 {
                     arg_index += 1;
                 }
-                if arg_index < args.len() && args[arg_index] == "+" {
+                let is_multi = arg_index < args.len() && args[arg_index] == "+";
+                if is_multi {
+                    // Every argument containing '{}' counts, including the
+                    // executable and the '{}' that ends the command.
                     let placeholders = args[i + 1..arg_index]
                         .iter()
                         .filter(|arg| arg.contains("{}"))
@@ -977,19 +980,8 @@ fn build_matcher_tree(
                             args[i]
                         )));
                     }
-                    if args[arg_index - 1] != "{}" {
-                        return Err(From::from(format!(
-                            "In '{} ... {{}} +' the '{{}}' must appear by itself, but you specified '{}'",
-                            args[i],
-                            args[arg_index - 1]
-                        )));
-                    }
                 }
-                let required_arg = if arg_index < args.len() && args[arg_index] == "+" {
-                    3
-                } else {
-                    2
-                };
+                let required_arg = if is_multi { 3 } else { 2 };
                 if arg_index < i + required_arg || arg_index == args.len() {
                     // at the minimum we need the executable and the ';'
                     // or the executable and the '{} +'
@@ -1002,20 +994,20 @@ fn build_matcher_tree(
                 let executable = args[i + 1];
                 let exec_args = &args[i + 2..arg_index];
                 i = arg_index;
-                match args[arg_index] {
-                    ";" => Some(
-                        SingleExecMatcher::new(executable, exec_args, expression == "-execdir")?
-                            .into_box(),
-                    ),
-                    "+" => Some(
+                if is_multi {
+                    Some(
                         MultiExecMatcher::new(
                             executable,
                             &exec_args[0..exec_args.len() - 1],
                             expression == "-execdir",
                         )?
                         .into_box(),
-                    ),
-                    _ => unreachable!("Encountered unexpected value {}", args[arg_index]),
+                    )
+                } else {
+                    Some(
+                        SingleExecMatcher::new(executable, exec_args, expression == "-execdir")?
+                            .into_box(),
+                    )
                 }
             }
             Predicate::Prompt => {
@@ -2118,7 +2110,7 @@ mod tests {
         // {} is not the whole argument, and so does the executable.
         for args in [
             &["-exec", "foo", "a{}b", "{}", "+"][..],
-            &["-exec", "foo", "{}", "{}x", "+"][..],
+            &["-exec", "foo", "{}x", "+", "{}", "+"][..],
             &["-exec", "{}", "{}", "+"][..],
         ] {
             let mut config = Config::default();
@@ -2133,34 +2125,30 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_multi_exec_holder_must_stand_alone() {
-        for (args, specified) in [
-            (&["-exec", "foo", "{}x", "+"][..], "{}x"),
-            (&["-exec", "foo", "x{}y", "+"][..], "x{}y"),
-            (&["-exec", "foo", "{}{}", "+"][..], "{}{}"),
-            // The '+' ends the command even if a ';' comes later.
-            (&["-exec", "foo", "{}x", "+", ";"][..], "{}x"),
+    fn build_top_level_multi_exec_plus_must_follow_bare_holder() {
+        // A '+' that does not directly follow '{}' is an ordinary argument,
+        // so without a later ';' the command is unterminated.
+        for args in [
+            &["-exec", "foo", "{}x", "+"][..],
+            &["-exec", "foo", "x{}y", "+"][..],
+            &["-exec", "foo", "{}{}", "+"][..],
         ] {
             let mut config = Config::default();
             let err = build_top_level_matcher(args, &mut config)
                 .err()
-                .expect("{} not standing alone before + should fail");
-            assert_eq!(
-                err.to_string(),
-                format!(
-                    "In '-exec ... {{}} +' the '{{}}' must appear by itself, but you specified '{specified}'"
-                )
-            );
+                .expect("'+' not after '{}' should not end the command");
+            assert_eq!(err.to_string(), "missing argument to `-exec'");
         }
 
-        let mut config = Config::default();
-        let err = build_top_level_matcher(&["-execdir", "foo", "x{}", "+"], &mut config)
-            .err()
-            .expect("{} not standing alone before + should fail");
-        assert_eq!(
-            err.to_string(),
-            "In '-execdir ... {} +' the '{}' must appear by itself, but you specified 'x{}'"
-        );
+        // With a later ';' it is a -exec ... ; command that gets the '+'.
+        for args in [
+            &["-exec", "foo", "{}x", "+", ";"][..],
+            &["-execdir", "foo", "x{}", "+", ";"][..],
+        ] {
+            let mut config = Config::default();
+            build_top_level_matcher(args, &mut config)
+                .expect("'+' not after '{}' is an argument of -exec ... ;");
+        }
     }
 
     #[test]
