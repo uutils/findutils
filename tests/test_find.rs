@@ -1514,17 +1514,18 @@ fn find_printf_multibyte_char_after_directive() {
 
 #[test]
 fn find_printf_unknown_time_specifier() {
-    // Conversions strftime does not know are printed as written, not rejected.
+    // Conversions strftime does not know are printed as written, not rejected;
+    // %T% is still strftime's literal %.
     ucmd()
         .args(&[
             "./test_data/simple",
             "-maxdepth",
             "0",
             "-printf",
-            "%Tq|%Af|%CN|%TE\\n",
+            "%Tq|%Af|%CN|%TE|%T%\\n",
         ])
         .succeeds()
-        .stdout_is("%q|%f|%N|%E\n");
+        .stdout_is("%q|%f|%N|%E|%\n");
 }
 
 #[test]

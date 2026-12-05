@@ -284,7 +284,7 @@ impl FormatStringParser<'_> {
             // such as %q and %f) are printed as written, like GNU find.
             c @ ('a' | 'A' | 'b' | 'B' | 'c' | 'C' | 'd' | 'D' | 'e' | 'F' | 'g' | 'G' | 'h'
             | 'H' | 'I' | 'j' | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 's'
-            | 't' | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z') => {
+            | 't' | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z' | '%') => {
                 Ok(TimeFormat::Strftime(format!("%{c}")))
             }
             c => Ok(TimeFormat::Literal(format!("%{c}"))),
