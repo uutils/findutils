@@ -278,7 +278,7 @@ fn multiple_matcher_failure() {
     ucmd()
         .args(&["-type", "x,y", "-name", "abbb"])
         .fails()
-        .stderr_contains("Unrecognised type argument")
+        .stderr_contains("Unknown argument to -type: x")
         .no_stdout();
 
     // x-type tests below
@@ -310,8 +310,18 @@ fn multiple_matcher_failure() {
     ucmd()
         .args(&["-xtype", "x,y", "-name", "abbb"])
         .fails()
-        .stderr_contains("Unrecognised type argument")
+        .stderr_contains("Unknown argument to -xtype: x")
         .no_stdout();
+
+    // An empty entry in the middle or at the start of the list is not a
+    // missing last type.
+    for (flag, list) in [("-type", "f,,d"), ("-type", ",f"), ("-xtype", ",")] {
+        ucmd()
+            .args(&[flag, list, "-name", "abbb"])
+            .fails()
+            .stderr_contains(format!("Unknown argument to {flag}: ,"))
+            .no_stdout();
+    }
 }
 
 #[test]
