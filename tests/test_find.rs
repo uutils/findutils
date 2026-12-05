@@ -1505,6 +1505,10 @@ fn find_path_after_expression() {
         .args(&["test_data", "-name", "a", "other", "-print"])
         .fails_with_code(1)
         .stderr_contains("paths must precede expression: `other'");
+    ucmd()
+        .args(&["test_data", "-print", "-"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `-'");
 }
 
 #[test]
