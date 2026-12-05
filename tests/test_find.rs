@@ -2563,6 +2563,45 @@ fn find_used() {
         .stderr_contains("argument to -used, but got `x'");
 }
 
+// A new file is accessed at the instant its status changed. GNU find counts
+// that as the first day after the change.
+#[cfg(unix)]
+#[test]
+fn find_used_new_file() {
+    let temp_dir = Builder::new().prefix("find_used_new").tempdir().unwrap();
+    let file = temp_dir.path().join("f");
+    File::create(&file).unwrap();
+    let meta = std::fs::metadata(&file).unwrap();
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.atime(), meta.atime_nsec()) != (meta.ctime(), meta.ctime_nsec()) {
+            return;
+        }
+    }
+    let file = file.to_str().unwrap();
+
+    for (arg, expected) in [
+        ("1", true),
+        ("-1", true),
+        ("-2", true),
+        ("0", false),
+        ("-0", false),
+        ("+0", false),
+        ("2", false),
+    ] {
+        let out = if expected {
+            format!("{file}\n")
+        } else {
+            String::new()
+        };
+        ucmd()
+            .args(&[file, "-used", arg])
+            .succeeds()
+            .no_stderr()
+            .stdout_only(out);
+    }
+}
+
 #[test]
 fn find_fprintf_missing_arguments() {
     // Regression test: `-fprintf` with no file/format argument must report a
