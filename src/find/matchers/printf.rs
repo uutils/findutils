@@ -43,6 +43,8 @@ enum TimeFormat {
     SinceEpoch,
     /// Follow strftime-compatible syntax
     Strftime(String),
+    /// A conversion strftime does not know: printed as written, like GNU find.
+    Literal(String),
 }
 
 impl TimeFormat {
@@ -59,6 +61,7 @@ impl TimeFormat {
                 let fraction = nanos.rem_euclid(1_000_000_000);
                 format!("{seconds}.{fraction:09}0")
             }
+            Self::Literal(text) => text.clone(),
             Self::Strftime(format) => {
                 let zoned = jiff::Timestamp::try_from(time)?
                     .to_zoned_datetime(jiff::tz::TimeZone::system());
@@ -264,20 +267,27 @@ impl FormatStringParser<'_> {
     }
 
     fn parse_time_specifier(&mut self, first: char) -> Result<TimeFormat, Box<dyn Error>> {
+        if self.string.is_empty() {
+            eprintln!(
+                "{}: warning: format directive `%{first}' should be followed by another character",
+                crate::find::program_name()
+            );
+            return Ok(TimeFormat::Literal(format!("%{first}")));
+        }
         match self.advance_one()? {
             '@' => Ok(TimeFormat::SinceEpoch),
             '+' => Ok(TimeFormat::Strftime("%Y-%m-%d+%H:%M:%S.%9f0".to_string())),
             'S' => Ok(TimeFormat::Strftime("%S.%9f0".to_string())),
             // Like %S, the seconds of %T and %X carry the same fraction.
             'T' | 'X' => Ok(TimeFormat::Strftime("%H:%M:%S.%9f0".to_string())),
-            c => {
-                let format = format!("%{c}");
-                let dummy = jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC);
-                if jiff::fmt::strtime::format(&format, &dummy).is_err() {
-                    return Err(format!("Invalid time specifier: %{first}{c}").into());
-                }
-                Ok(TimeFormat::Strftime(format))
+            // The conversions of glibc's strftime. Others (jiff has extras
+            // such as %q and %f) are printed as written, like GNU find.
+            c @ ('a' | 'A' | 'b' | 'B' | 'c' | 'C' | 'd' | 'D' | 'e' | 'F' | 'g' | 'G' | 'h'
+            | 'H' | 'I' | 'j' | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 's'
+            | 't' | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z' | '%') => {
+                Ok(TimeFormat::Strftime(format!("%{c}")))
             }
+            c => Ok(TimeFormat::Literal(format!("%{c}"))),
         }
     }
 
@@ -1148,7 +1158,7 @@ mod tests {
             FormatString::parse("\\€").unwrap().components,
             vec![FormatComponent::Literal("\\€".to_owned())]
         );
-        assert!(FormatString::parse("%A€").is_err());
+        assert!(FormatString::parse("%A€").is_ok());
     }
 
     #[test]
@@ -1237,7 +1247,7 @@ mod tests {
         );
 
         assert!(FormatString::parse("%").is_err());
-        assert!(FormatString::parse("%A!").is_err());
+        assert!(FormatString::parse("%A!").is_ok());
     }
 
     #[test]
