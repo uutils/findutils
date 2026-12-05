@@ -1019,6 +1019,16 @@ fn empty_reports_unreadable_directory() {
             .fails_with_code(1)
             .stdout_is(format!("{dir_path}\n"))
             .stderr_is(format!("{PROGRAM}: '{dir_path}': Permission denied\n"));
+        // Without -maxdepth 0, both -empty and the directory walk report
+        // the error, so GNU find prints it twice.
+        ucmd()
+            .args(&[dir_path, "-empty"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!(
+                "{PROGRAM}: '{dir_path}': Permission denied\n\
+                 {PROGRAM}: '{dir_path}': Permission denied\n"
+            ));
     }
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
 }
