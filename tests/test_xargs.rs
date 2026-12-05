@@ -630,8 +630,25 @@ fn xargs_exec_not_found() {
     ucmd()
         .args(&["this-file-does-not-exist"])
         .fails_with_code(127)
-        .stderr_contains("Error:")
+        .stderr_is(
+            "xargs: failed to run command 'this-file-does-not-exist': No such file or directory\n",
+        )
         .no_stdout();
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_exec_failure_messages_like_gnu() {
+    ucmd()
+        .args(&["sh", "-c", "exit 255", "x"])
+        .pipe_in("a")
+        .fails_with_code(124)
+        .stderr_is("xargs: sh: exited with status 255; aborting\n");
+    ucmd()
+        .args(&["sh", "-c", "kill -9 $$", "x"])
+        .pipe_in("a")
+        .fails_with_code(125)
+        .stderr_is("xargs: sh: terminated by signal 9\n");
 }
 
 #[test]
@@ -846,7 +863,7 @@ fn xargs_replace() {
         .args(&["-I", "echo", "_ _ bar"])
         .pipe_in("foo")
         .fails()
-        .stderr_contains("Error: Command not found");
+        .stderr_contains("xargs: failed to run command '_ _ bar': No such file or directory");
 }
 
 #[test]

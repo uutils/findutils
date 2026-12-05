@@ -390,22 +390,31 @@ impl CommandResult {
 #[derive(Debug)]
 enum CommandExecutionError {
     // exit code 255
-    UrgentlyFailed,
-    Killed { signal: i32 },
-    CannotRun(io::Error),
-    NotFound,
+    UrgentlyFailed { program: String },
+    Killed { program: String, signal: i32 },
+    CannotRun { program: String, err: io::Error },
+    NotFound { program: String },
     Unknown,
 }
 
 impl Display for CommandExecutionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UrgentlyFailed => write!(f, "Command exited with code 255"),
-            Self::Killed { signal } => {
-                write!(f, "Command was killed with signal {signal}")
+            Self::UrgentlyFailed { program } => {
+                write!(f, "{program}: exited with status 255; aborting")
             }
-            Self::CannotRun(err) => write!(f, "Command could not be run: {err}"),
-            Self::NotFound => write!(f, "Command not found"),
+            Self::Killed { program, signal } => {
+                write!(f, "{program}: terminated by signal {signal}")
+            }
+            Self::CannotRun { program, err } => {
+                write!(f, "failed to run command '{program}': {}", strip_errno(err))
+            }
+            Self::NotFound { program } => {
+                write!(
+                    f,
+                    "failed to run command '{program}': No such file or directory"
+                )
+            }
             Self::Unknown => write!(f, "Unknown error running command"),
         }
     }
@@ -574,6 +583,7 @@ impl CommandBuilder<'_> {
             eprintln!("{}", format_command_line(&command));
         }
 
+        let program = command.get_program().to_string_lossy().into_owned();
         let result = match &self.options.action {
             ExecAction::Command(_) => match command.status() {
                 Ok(status) => {
@@ -581,7 +591,7 @@ impl CommandBuilder<'_> {
                         Ok(CommandResult::Success)
                     } else if let Some(err) = status.code() {
                         if err == 255 {
-                            Err(CommandExecutionError::UrgentlyFailed)
+                            Err(CommandExecutionError::UrgentlyFailed { program })
                         } else {
                             Ok(CommandResult::Failure)
                         }
@@ -590,7 +600,7 @@ impl CommandBuilder<'_> {
                         {
                             use std::os::unix::process::ExitStatusExt;
                             if let Some(signal) = status.signal() {
-                                Err(CommandExecutionError::Killed { signal })
+                                Err(CommandExecutionError::Killed { program, signal })
                             } else {
                                 Err(CommandExecutionError::Unknown)
                             }
@@ -601,9 +611,9 @@ impl CommandBuilder<'_> {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Err(CommandExecutionError::NotFound)
+                    Err(CommandExecutionError::NotFound { program })
                 }
-                Err(e) => Err(CommandExecutionError::CannotRun(e)),
+                Err(err) => Err(CommandExecutionError::CannotRun { program, err }),
             },
             ExecAction::Echo => {
                 println!(
@@ -1542,16 +1552,17 @@ pub fn xargs_main(args: &[&str]) -> i32 {
         Ok(CommandResult::Success) => 0,
         Ok(CommandResult::Failure) => 123,
         Err(e) => {
-            eprintln!("Error: {e}");
             if let XargsError::CommandExecution(cx) = e {
+                eprintln!("xargs: {cx}");
                 match cx {
-                    CommandExecutionError::UrgentlyFailed => 124,
+                    CommandExecutionError::UrgentlyFailed { .. } => 124,
                     CommandExecutionError::Killed { .. } => 125,
-                    CommandExecutionError::CannotRun(_) => 126,
-                    CommandExecutionError::NotFound => 127,
+                    CommandExecutionError::CannotRun { .. } => 126,
+                    CommandExecutionError::NotFound { .. } => 127,
                     CommandExecutionError::Unknown => 1,
                 }
             } else {
+                eprintln!("Error: {e}");
                 1
             }
         }
