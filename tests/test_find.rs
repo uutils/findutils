@@ -1574,6 +1574,19 @@ fn find_printf_precision_too_large() {
 }
 
 #[test]
+fn find_path_after_expression() {
+    ucmd()
+        .args(&["-print", "test_data"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `test_data'")
+        .stdout_is("");
+    ucmd()
+        .args(&["test_data", "-name", "a", "other", "-print"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `other'");
+}
+
+#[test]
 fn find_printf_multibyte_char_after_directive() {
     ucmd()
         .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%€\\n"])

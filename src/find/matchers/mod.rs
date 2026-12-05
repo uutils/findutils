@@ -1316,6 +1316,17 @@ fn build_matcher_tree(
             Predicate::Other => {
                 // Match GNU find wording for unknown predicates.
                 let Some((x_option, y_option)) = parse_str_to_newer_args(args[i]) else {
+                    // A word that is not an option is a path given after the
+                    // expression has started.
+                    if !args[i].starts_with('-') {
+                        return Err(ParseError::new(format!(
+                            "paths must precede expression: `{}'",
+                            args[i]
+                        ))
+                        .at(i)
+                        .with_label("not a predicate")
+                        .into());
+                    }
                     let mut err = ParseError::new(format!("unknown predicate `{}'", args[i]))
                         .at(i)
                         .with_label("not a known predicate");
