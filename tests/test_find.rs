@@ -3159,6 +3159,35 @@ fn find_exits_cleanly_on_broken_pipe() {
 
 #[test]
 #[cfg(unix)]
+fn exec_reports_a_command_it_cannot_run_like_gnu() {
+    for action in ["-exec", "-execdir"] {
+        // -exec ... ; is false for the file, but find still exits with 0.
+        ucmd()
+            .args(&[
+                "./test_data/simple/abbbc",
+                action,
+                "xyz.nonexistentCommand",
+                ";",
+            ])
+            .succeeds()
+            .no_stdout()
+            .stderr_is("find: 'xyz.nonexistentCommand': No such file or directory\n");
+        ucmd()
+            .args(&[
+                "./test_data/simple/abbbc",
+                action,
+                "xyz.nonexistentCommand",
+                "{}",
+                "+",
+            ])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is("find: 'xyz.nonexistentCommand': No such file or directory\n");
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn missing_starting_point_is_named_without_os_error() {
     ucmd()
         .args(&["./test_data/simple/abbbc", "xyz.nonexistentDir"])
