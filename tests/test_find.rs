@@ -1541,8 +1541,33 @@ fn find_printf_multibyte_char_after_directive() {
         .stdout_is("\\€\n");
     ucmd()
         .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%A€"])
-        .fails()
-        .stderr_contains(format!("{PROGRAM}: Invalid time specifier"));
+        .succeeds()
+        .stdout_is("%€");
+}
+
+#[test]
+fn find_printf_unknown_time_specifier() {
+    // Conversions strftime does not know are printed as written, not rejected;
+    // %T% is still strftime's literal %.
+    ucmd()
+        .args(&[
+            "./test_data/simple",
+            "-maxdepth",
+            "0",
+            "-printf",
+            "%Tq|%Af|%CN|%TE|%T%\\n",
+        ])
+        .succeeds()
+        .stdout_is("%q|%f|%N|%E|%\n");
+}
+
+#[test]
+fn find_printf_time_directive_at_end() {
+    ucmd()
+        .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%T"])
+        .succeeds()
+        .stdout_is("%T")
+        .stderr_contains("format directive `%T' should be followed by another character");
 }
 
 #[cfg(unix)]
