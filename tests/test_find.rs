@@ -1617,6 +1617,23 @@ fn find_perm_plus_octal_is_rejected() {
 
 #[cfg(unix)]
 #[test]
+fn find_perm_slash_zero_warns() {
+    // GNU find warns that `-perm /000` matches everything (and still does).
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-perm", "/000"])
+        .succeeds()
+        .stdout_is("test_data/simple\n")
+        .stderr_contains(
+            "warning: you have specified a mode pattern /000 (which is equivalent to /000)",
+        );
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-perm", "/222"])
+        .succeeds()
+        .no_stderr();
+}
+
+#[cfg(unix)]
+#[test]
 fn find_inum() {
     use std::os::unix::fs::MetadataExt;
 
