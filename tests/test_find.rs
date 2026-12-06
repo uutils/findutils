@@ -2601,11 +2601,11 @@ fn find_ls_reports_entry_that_cannot_be_stat() {
         .arg(temp_dir.path())
         .args(&["-type", "f", "-exec", "rm", "{}", ";", "-ls"])
         .fails()
-        .stderr_contains(&format!(
+        .stderr_contains(format!(
             "find: '{}': No such file or directory",
             a.display()
         ))
-        .stderr_contains(&format!(
+        .stderr_contains(format!(
             "find: '{}': No such file or directory",
             b.display()
         ))
