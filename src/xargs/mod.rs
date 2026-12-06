@@ -1201,6 +1201,21 @@ fn find_option(command: &clap::Command, is_option: impl Fn(&Arg) -> bool) -> Opt
         .find(|arg| is_option(arg))
 }
 
+/// Find the option of `command` whose long name is `name`, or, like GNU
+/// getopt_long, starts with `name` when no other long name does.
+fn find_long_option<'a>(command: &'a clap::Command, name: &str) -> Option<&'a Arg> {
+    if let Some(option) = find_option(command, |a| a.get_long() == Some(name)) {
+        return Some(option);
+    }
+    let mut prefixed = command
+        .get_arguments()
+        .filter(|arg| arg.get_long().is_some_and(|long| long.starts_with(name)));
+    match (prefixed.next(), prefixed.next()) {
+        (Some(option), None) => Some(option),
+        _ => None,
+    }
+}
+
 /// Whether `arg` needs a value (`Some(true)`), takes an optional one
 /// (`Some(false)`), or takes none (`None`). Its command must be built.
 fn value_required(arg: &Arg) -> Option<bool> {
@@ -1225,8 +1240,7 @@ fn attach_eof_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String
         if let Some(long) = arg.strip_prefix("--") {
             out.push(arg.to_owned());
             next_is_value = !long.contains('=')
-                && find_option(command, |a| a.get_long() == Some(long)).and_then(value_required)
-                    == Some(true);
+                && find_long_option(command, long).and_then(value_required) == Some(true);
         } else {
             // A cluster of short options, for example `-tn1` or `-tecd`.
             let cluster = &arg[1..];
@@ -1271,6 +1285,7 @@ fn xargs_command() -> clap::Command {
     clap::Command::new("xargs")
         .version(crate_version!())
         .args_override_self(true)
+        .infer_long_args(true)
         .about("Run commands using arguments derived from standard input")
         .arg(
             Arg::new(options::COMMAND)
@@ -1593,6 +1608,10 @@ mod tests {
         assert_eq!(
             rewrite(&["xargs", "--arg-file", "-e-file"]),
             ["xargs", "--arg-file", "-e-file"]
+        );
+        assert_eq!(
+            rewrite(&["xargs", "--arg-f", "-e-file"]),
+            ["xargs", "--arg-f", "-e-file"]
         );
         assert_eq!(rewrite(&["xargs", "--", "-ecd"]), ["xargs", "--", "-ecd"]);
     }
