@@ -11,6 +11,8 @@ use std::io::{stderr, Write};
 use std::path::Path;
 use std::process::Command;
 
+use uucore::error::strip_errno;
+
 use super::{Matcher, MatcherIO, WalkEntry};
 
 enum Arg {
@@ -25,6 +27,16 @@ fn parse_arg(s: &str) -> Arg {
     } else {
         Arg::FileArg(parts.iter().map(OsString::from).collect())
     }
+}
+
+/// Report that `executable` could not be run, in the same form as GNU find.
+fn report_run_error(executable: &str, error: &std::io::Error) {
+    let _ = writeln!(
+        &mut stderr(),
+        "{}: '{executable}': {}",
+        crate::find::program_name(),
+        strip_errno(error)
+    );
 }
 
 /// Reject a relative `$PATH` entry, which GNU find refuses for
@@ -158,13 +170,7 @@ impl Matcher for SingleExecMatcher {
         match command.status() {
             Ok(status) => status.success(),
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
-                    "Failed to run {}: {}",
-                    resolved_executable.to_string_lossy(),
-                    e
-                )
-                .unwrap();
+                report_run_error(&resolved_executable.to_string_lossy(), &e);
                 false
             }
         }
@@ -213,7 +219,7 @@ impl MultiExecMatcher {
                 }
             }
             Err(e) => {
-                writeln!(&mut stderr(), "Failed to run {}: {}", self.executable, e).unwrap();
+                report_run_error(&self.executable, &e);
                 matcher_io.set_exit_code(1);
             }
         }
