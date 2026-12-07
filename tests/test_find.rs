@@ -762,6 +762,27 @@ fn missing_start_point_still_reported_with_ignore_readdir_race() {
         .stderr_contains("missing");
 }
 
+#[test]
+#[cfg(unix)]
+fn delete_reports_failure_like_gnu() {
+    let temp_dir = Builder::new().prefix("find_cmd_").tempdir().unwrap();
+    let dir = temp_dir.path().join("dir");
+    fs::create_dir(&dir).expect("created test directory");
+    File::create(dir.join("keep")).expect("created test file");
+
+    // -delete cannot remove a directory that is not empty.
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-name", "dir", "-delete"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_only(format!(
+            "{PROGRAM}: cannot delete '{}': Directory not empty\n",
+            dir.display()
+        ));
+    assert!(dir.exists(), "non-empty directory should NOT be deleted");
+}
+
 // This could be covered by a unit test in principle... in practice, changing
 // the working dir can't be done safely in unit tests unless `--test-threads=1`
 // or `serial` goes everywhere, and it doesn't seem possible to get an
