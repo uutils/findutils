@@ -158,6 +158,9 @@ jobs:
           path: lcov.info
 
       - name: Upload coverage to codecov.io
+        # Dependabot cannot access the Codecov token, and tokenless uploads are
+        # rejected for protected branches. The coverage artifact is still kept.
+        if: github.actor != 'dependabot[bot]'
         uses: codecov/codecov-action@v7
         with:
           files: lcov.info
