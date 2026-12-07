@@ -67,7 +67,7 @@ use std::{
     cell::Cell,
     error::Error,
     fs::{File, Metadata},
-    io::{stderr, Write},
+    io::{self, stderr, Write},
     path::{Path, PathBuf},
     rc::Rc,
     str::FromStr,
@@ -682,9 +682,19 @@ fn lookup_predicate(arg: &str) -> Predicate {
         .map_or(Predicate::Other, |&(_, predicate)| predicate)
 }
 
-/// Starts an error about a file given on the command line with the file's name.
+/// Starts an error about a file given on the command line with the file's
+/// quoted name, leaving out the " (os error N)" that Rust appends.
 fn name_file<T>(path: &str, result: Result<T, Box<dyn Error>>) -> Result<T, String> {
-    result.map_err(|e| format!("{path}: {e}"))
+    result.map_err(|e| {
+        let message = if let Some(e) = e.downcast_ref::<io::Error>() {
+            strip_errno(e)
+        } else if let Some(e) = e.downcast_ref::<WalkError>() {
+            strip_errno(&io::Error::from(e))
+        } else {
+            e.to_string()
+        };
+        format!("'{path}': {message}")
+    })
 }
 
 /// Turns one of the `logical_matchers` "binary operator with nothing before it"

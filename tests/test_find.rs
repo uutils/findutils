@@ -2061,11 +2061,15 @@ fn find_fs() {
 
 #[test]
 fn find_newer_missing_reference_names_it() {
-    for predicate in ["-newer", "-anewer", "-cnewer", "-newermc"] {
-        ucmd()
+    for predicate in ["-newer", "-anewer", "-cnewer", "-newermc", "-samefile"] {
+        let result = ucmd()
             .args(&["test_data/simple", predicate, "test_data/no_such_file"])
-            .fails_with_code(1)
-            .stderr_contains("find: test_data/no_such_file: ");
+            .fails_with_code(1);
+        result
+            .no_stdout()
+            .stderr_contains("find: 'test_data/no_such_file': ");
+        #[cfg(unix)]
+        result.stderr_is("find: 'test_data/no_such_file': No such file or directory\n");
     }
 }
 
