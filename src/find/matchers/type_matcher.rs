@@ -110,7 +110,7 @@ fn type_creator(type_string: &str, mode: &str) -> Result<HashSet<FileType>, Box<
             if part.is_empty() {
                 // Only a single trailing comma is a missing last type; an
                 // empty type elsewhere makes the comma itself the bad argument.
-                if index + 1 == parts.len() && index > 0 && !parts[index - 1].is_empty() {
+                if index + 1 == parts.len() && index > 0 {
                     return Err(From::from(format!("Last file type in list argument to {mode} is missing, i.e., list is ending on: ','")));
                 }
                 return Err(From::from(format!("Unknown argument to {mode}: ,")));
