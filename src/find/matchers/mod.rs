@@ -1318,7 +1318,7 @@ fn build_matcher_tree(
                 let Some((x_option, y_option)) = parse_str_to_newer_args(args[i]) else {
                     // A word that is not an option (or a lone `-`) is a path
                     // given after the expression has started.
-                    if args[i] == "-" || !args[i].starts_with('-') {
+                    if crate::find::is_path_word(args[i]) {
                         return Err(ParseError::new(format!(
                             "paths must precede expression: `{}'",
                             args[i]
