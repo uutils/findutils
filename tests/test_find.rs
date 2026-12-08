@@ -1672,6 +1672,17 @@ fn find_perm_slash_zero_warns() {
         .stderr_contains(
             "warning: you have specified a mode pattern /000 (which is equivalent to /000)",
         );
+    // Symbolic modes that clear every bit are the same pattern: GNU find
+    // names the pattern as written.
+    for pattern in ["/a-rwx", "/u="] {
+        ucmd()
+            .args(&["test_data/simple", "-maxdepth", "0", "-perm", pattern])
+            .succeeds()
+            .stdout_is("test_data/simple\n")
+            .stderr_contains(format!(
+                "warning: you have specified a mode pattern {pattern} (which is equivalent to /000)"
+            ));
+    }
     ucmd()
         .args(&["test_data/simple", "-maxdepth", "0", "-perm", "/222"])
         .succeeds()
