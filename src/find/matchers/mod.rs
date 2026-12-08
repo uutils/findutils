@@ -40,7 +40,8 @@ use self::exec::{check_path_for_relative_entries, MultiExecMatcher, SingleExecMa
 use self::group::{GroupMatcher, NoGroupMatcher};
 use self::lname::LinkNameMatcher;
 use self::logical_matchers::{
-    AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher, TrueMatcher,
+    nothing_before_operator_error, AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher,
+    TrueMatcher,
 };
 use self::name::NameMatcher;
 use self::path::PathMatcher;
@@ -707,13 +708,7 @@ fn binary_operator_error(err: &dyn Error, arg_index: usize) -> ParseError {
 
 /// The error for a binary operator at `args[index]` that directly follows `-a`.
 fn operator_after_and_error(args: &[&str], index: usize) -> ParseError {
-    binary_operator_error(
-        &*Box::<dyn Error>::from(format!(
-            "invalid expression; you have used a binary operator '{}' with nothing before it.",
-            args[index]
-        )),
-        index,
-    )
+    binary_operator_error(&*nothing_before_operator_error(args[index]), index)
 }
 
 /// The error for a predicate at `args[index]` that is missing its argument.
@@ -1602,23 +1597,14 @@ mod tests {
 
     #[test]
     fn build_top_level_matcher_operator_after_and() {
-        for (second, shown) in [
-            ("-a", "-a"),
-            ("-and", "-and"),
-            ("-o", "-o"),
-            ("-or", "-or"),
-            (",", ","),
-        ] {
+        for second in ["-a", "-and", "-o", "-or", ","] {
             let mut config = Config::default();
 
             let result = build_top_level_matcher(&["-true", "-a", second, "-true"], &mut config);
             match result {
                 Err(e) => assert_eq!(
                     e.to_string(),
-                    format!(
-                        "invalid expression; you have used a binary operator \
-                         '{shown}' with nothing before it."
-                    )
+                    nothing_before_operator_error(second).to_string()
                 ),
                 Ok(_) => panic!("{second} right after -a should fail"),
             }

@@ -425,6 +425,17 @@ fn files0_pipe_basic() {
 }
 
 #[test]
+fn binary_operator_right_after_and_fails() {
+    ucmd()
+        .args(&["-true", "-a", "-o", "-true"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(
+            "invalid expression; you have used a binary operator '-o' with nothing before it.",
+        );
+}
+
+#[test]
 fn files0_pipe_double_nul() {
     ucmd()
         .pipe_in(b"./test_data/simple\0\0./test_data/links" as &[u8])

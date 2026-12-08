@@ -14,6 +14,14 @@ use std::path::Path;
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
+/// The error for binary operator `arg` used with no expression before it.
+pub(super) fn nothing_before_operator_error(arg: &str) -> Box<dyn Error> {
+    From::from(format!(
+        "invalid expression; you have used a binary operator \
+         '{arg}' with nothing before it."
+    ))
+}
+
 /// This matcher contains a collection of other matchers. A file only matches
 /// if it matches ALL the contained sub-matchers. For sub-matchers that have
 /// side effects, the side effects occur in the same order as the sub-matchers
@@ -155,10 +163,7 @@ impl OrMatcherBuilder {
 
     pub fn new_or_condition(&mut self, arg: &str) -> Result<(), Box<dyn Error>> {
         if self.submatchers.last().unwrap().submatchers.is_empty() {
-            return Err(From::from(format!(
-                "invalid expression; you have used a binary operator \
-                 '{arg}' with nothing before it."
-            )));
+            return Err(nothing_before_operator_error(arg));
         }
         self.submatchers.push(AndMatcherBuilder::new());
         Ok(())
@@ -258,10 +263,7 @@ impl ListMatcherBuilder {
             let grandchild_and_matcher = &child_or_matcher.submatchers.last().unwrap();
 
             if grandchild_and_matcher.submatchers.is_empty() {
-                return Err(From::from(format!(
-                    "invalid expression; you have used a binary operator \
-                     '{arg}' with nothing before it."
-                )));
+                return Err(nothing_before_operator_error(arg));
             }
         }
         Ok(())
@@ -273,10 +275,7 @@ impl ListMatcherBuilder {
             let grandchild_and_matcher = &child_or_matcher.submatchers.last().unwrap();
 
             if grandchild_and_matcher.submatchers.is_empty() {
-                return Err(From::from(
-                    "invalid expression; you have used a binary operator ',' \
-                     with nothing before it.",
-                ));
+                return Err(nothing_before_operator_error(","));
             }
         }
         self.submatchers.push(OrMatcherBuilder::new());
