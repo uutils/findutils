@@ -1158,7 +1158,16 @@ mod tests {
             FormatString::parse("\\€").unwrap().components,
             vec![FormatComponent::Literal("\\€".to_owned())]
         );
-        assert!(FormatString::parse("%A€").is_ok());
+        assert_eq!(
+            FormatString::parse("%A€").unwrap().components,
+            vec![FormatComponent::Directive {
+                directive: FormatDirective::AccessTime(TimeFormat::Literal("%€".to_string())),
+                width: None,
+                precision: None,
+                justify: Justify::Right,
+                flags: Flags::default(),
+            }]
+        );
     }
 
     #[test]
@@ -1247,7 +1256,12 @@ mod tests {
         );
 
         assert!(FormatString::parse("%").is_err());
-        assert!(FormatString::parse("%A!").is_ok());
+        assert_eq!(
+            FormatString::parse("%A!").unwrap().components,
+            vec![unaligned_directive(FormatDirective::AccessTime(
+                TimeFormat::Literal("%!".to_string())
+            ))]
+        );
     }
 
     #[test]
@@ -1843,7 +1857,18 @@ mod tests {
     }
     #[test]
     fn test_time_format_apply() {
-        assert!(FormatString::parse("%TS").is_ok());
+        assert_eq!(
+            FormatString::parse("%TS").unwrap().components,
+            vec![FormatComponent::Directive {
+                directive: FormatDirective::ModificationTime(TimeFormat::Strftime(
+                    "%S.%9f0".to_string()
+                )),
+                width: None,
+                precision: None,
+                justify: Justify::Right,
+                flags: Flags::default(),
+            }]
+        );
         let now = SystemTime::UNIX_EPOCH;
         let far_future = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300_000_000_000);
         assert!(TimeFormat::Strftime("%Y".to_string())
