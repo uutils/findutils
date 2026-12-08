@@ -810,7 +810,7 @@ mod tests {
 
         let dbreader = DbReader::new(&db).unwrap();
 
-        let stats = Statistics::new();
+        let stats = Statistics::new(false);
         let mut out = Vec::new();
         stats.print(&mut out, &dbreader).unwrap();
         let output = String::from_utf8(out).unwrap();
