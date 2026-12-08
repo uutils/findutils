@@ -638,6 +638,24 @@ fn xargs_exec_not_found() {
 
 #[test]
 #[cfg(unix)]
+fn xargs_exec_not_executable() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let script = temp_dir.path().join("not-executable");
+    std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+    // Default file mode has no execute bit.
+    let script = script.to_str().unwrap();
+
+    ucmd()
+        .args(&[script])
+        .fails_with_code(126)
+        .stderr_is(format!(
+            "xargs: failed to run command '{script}': Permission denied\n"
+        ))
+        .no_stdout();
+}
+
+#[test]
+#[cfg(unix)]
 fn xargs_exec_failure_messages_like_gnu() {
     ucmd()
         .args(&["sh", "-c", "exit 255", "x"])

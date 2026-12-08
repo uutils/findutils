@@ -393,7 +393,7 @@ enum CommandExecutionError {
     UrgentlyFailed { program: String },
     Killed { program: String, signal: i32 },
     CannotRun { program: String, err: io::Error },
-    NotFound { program: String },
+    NotFound { program: String, err: io::Error },
     Unknown,
 }
 
@@ -409,11 +409,8 @@ impl Display for CommandExecutionError {
             Self::CannotRun { program, err } => {
                 write!(f, "failed to run command '{program}': {}", strip_errno(err))
             }
-            Self::NotFound { program } => {
-                write!(
-                    f,
-                    "failed to run command '{program}': No such file or directory"
-                )
+            Self::NotFound { program, err } => {
+                write!(f, "failed to run command '{program}': {}", strip_errno(err))
             }
             Self::Unknown => write!(f, "Unknown error running command"),
         }
@@ -610,8 +607,8 @@ impl CommandBuilder<'_> {
                         Err(CommandExecutionError::Unknown)
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Err(CommandExecutionError::NotFound { program })
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    Err(CommandExecutionError::NotFound { program, err })
                 }
                 Err(err) => Err(CommandExecutionError::CannotRun { program, err }),
             },
