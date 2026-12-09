@@ -668,6 +668,67 @@ fn xargs_verbose_quotes_like_a_shell() {
 }
 
 #[test]
+#[cfg(unix)]
+fn xargs_keeps_non_utf8_bytes() {
+    // Without a command, the items are echoed back unchanged.
+    ucmd()
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz\n");
+
+    ucmd()
+        .args(&["-0", "printf", "%s-"])
+        .pipe_in(b"q\xffz\0".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-d", "x", "printf", "%s-"])
+        .pipe_in(b"q\xffzx".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-I{}", "printf", "%s-", "a{}b"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"aq\xffzb-");
+
+    // -t shell-quotes the bytes that are not valid UTF-8.
+    ucmd()
+        .args(&["-t", "printf", "%s-"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-")
+        .stderr_is("printf %s- 'q'$'\\377''z'\n");
+}
+
+#[test]
+fn xargs_replace_empty_pattern() {
+    // As in GNU xargs, `-I ''` replaces an argument that is exactly empty.
+    ucmd()
+        .args(&["-I", "", "echo", "", "a-b"])
+        .pipe_in("x\ny\n")
+        .succeeds()
+        .stdout_is("x a-b\ny a-b\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_echo_write_error() {
+    ucmd()
+        .set_stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .pipe_in("a\n")
+        .fails_with_code(123)
+        .stderr_is("echo: write error: No space left on device\n");
+}
+
+#[test]
 fn xargs_unterminated_quote() {
     // The arguments read before the bad quote still reach the command.
     ucmd()
