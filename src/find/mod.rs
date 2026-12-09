@@ -364,9 +364,9 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
             if config.interactive_exec && is_file_stdin(&file)? {
                 return Err(format!(
                     "when -ok or -okdir is in use, the option \
-             -files0-from cannot also read from standard input, but the \
-             file ('{}') used for -files0-from appears to refer to the same \
-             file as the standard input",
+                     -files0-from cannot also read from standard input, but the \
+                     file ('{}') used for -files0-from appears to refer to the same \
+                     file as the standard input",
                     name
                 )
                 .into());
