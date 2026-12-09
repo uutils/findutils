@@ -20,7 +20,7 @@ use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use std::os::windows::fs::{symlink_dir, symlink_file};
 
-use common::test_helpers::fix_up_slashes;
+use common::test_helpers::{fix_up_slashes, path_to_testing_commandline};
 
 mod common;
 
@@ -3332,4 +3332,86 @@ fn find_debug_option() {
         .no_stderr()
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
+}
+
+#[test]
+fn path_separator_slash_prints_slashes() {
+    // A no-op where `/` is already the separator; on Windows it replaces `\`.
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&["test_data/depth/1", "-name", "f2"])
+        .succeeds()
+        .stdout_only("test_data/depth/1/2/f2\n");
+}
+
+#[test]
+fn path_separator_slash_matches_slash_patterns() {
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&[
+            "test_data/depth",
+            "-sorted",
+            "-path",
+            "*/2/*",
+            "-prune",
+            "-o",
+            "-type",
+            "f",
+            "-print",
+        ])
+        .succeeds()
+        .stdout_only("test_data/depth/1/f1\ntest_data/depth/f0\n");
+}
+
+#[test]
+fn path_separator_slash_reaches_printf() {
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&["test_data/depth", "-name", "f2", "-printf", "%p %h %P\n"])
+        .succeeds()
+        .stdout_only("test_data/depth/1/2/f2 test_data/depth/1/2 1/2/f2\n");
+}
+
+#[test]
+fn path_separator_slash_reaches_exec() {
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&[
+            "test_data/depth/1",
+            "-name",
+            "f2",
+            "-exec",
+            &path_to_testing_commandline(),
+            "-",
+            "--no_print_cwd",
+            "{}",
+            ";",
+        ])
+        .succeeds()
+        .stdout_only("args=\n--no_print_cwd\ntest_data/depth/1/2/f2\n");
+}
+
+#[test]
+fn path_separator_other_values_keep_the_native_separator() {
+    let root = fix_up_slashes("test_data/depth/1");
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "/")
+        .args(&[root.as_str(), "-name", "f2"])
+        .succeeds()
+        .stdout_only(fix_up_slashes("test_data/depth/1/2/f2\n"));
+}
+
+#[test]
+#[cfg(windows)]
+fn path_separator_slash_leaves_verbatim_paths_alone() {
+    // A canonicalized start point comes back as `\\?\C:\...`, where `/` is
+    // not a separator, so the walk keeps `\` throughout.
+    let root = fs::canonicalize("test_data/depth/1").unwrap();
+    let root = root.to_str().unwrap();
+    assert!(root.starts_with(r"\\?\"));
+    ucmd()
+        .env("UUTILS_PATH_SEPARATOR", "slash")
+        .args(&[root, "-name", "f2"])
+        .succeeds()
+        .stdout_only(format!("{root}\\2\\f2\n"));
 }
