@@ -40,7 +40,8 @@ use self::exec::{check_path_for_relative_entries, MultiExecMatcher, SingleExecMa
 use self::group::{GroupMatcher, NoGroupMatcher};
 use self::lname::LinkNameMatcher;
 use self::logical_matchers::{
-    AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher, TrueMatcher,
+    nothing_before_operator_error, AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher,
+    TrueMatcher,
 };
 use self::name::NameMatcher;
 use self::path::PathMatcher;
@@ -705,6 +706,11 @@ fn binary_operator_error(err: &dyn Error, arg_index: usize) -> ParseError {
         .with_label("no expression before this operator")
 }
 
+/// The error for a binary operator at `args[index]` that directly follows `-a`.
+fn operator_after_and_error(args: &[&str], index: usize) -> ParseError {
+    binary_operator_error(&*nothing_before_operator_error(args[index]), index)
+}
+
 /// The error for a predicate at `args[index]` that is missing its argument.
 fn missing_argument_error(args: &[&str], index: usize) -> ParseError {
     ParseError::new(format!("missing argument to `{}'", args[index]))
@@ -755,6 +761,8 @@ fn build_matcher_tree(
     // multiple-character flags don't start with a double dash
     let mut i = arg_index;
     let mut invert_next_matcher = false;
+    // Whether the previous token was `-a`/`-and`, which still waits for its right operand.
+    let mut after_and = false;
     // Whether a token other than `-files0-from` came before, for GNU's error
     // on a `)` that starts the expression.
     let mut seen_expression_token = false;
@@ -1173,11 +1181,18 @@ fn build_matcher_tree(
                 top_level_matcher
                     .check_new_and_condition(args[i])
                     .map_err(|e| binary_operator_error(e.as_ref(), i))?;
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
+                }
+                after_and = true;
                 None
             }
             Predicate::Or => {
                 if !are_more_expressions(args, i) {
                     return Err(missing_operand_error(args, i).into());
+                }
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
                 }
                 top_level_matcher
                     .new_or_condition(args[i])
@@ -1187,6 +1202,9 @@ fn build_matcher_tree(
             Predicate::Comma => {
                 if !are_more_expressions(args, i) {
                     return Err(missing_operand_error(args, i).into());
+                }
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
                 }
                 top_level_matcher
                     .new_list_condition()
@@ -1367,6 +1385,7 @@ fn build_matcher_tree(
             break;
         }
         if let Some(submatcher) = possible_submatcher {
+            after_and = false;
             if invert_next_matcher {
                 top_level_matcher.new_and_condition(NotMatcher::new(submatcher));
                 invert_next_matcher = false;
@@ -1573,6 +1592,22 @@ mod tests {
             assert!(e.to_string().contains("expected an expression"));
         } else {
             panic!("parsing argument list that ends with -or should fail");
+        }
+    }
+
+    #[test]
+    fn build_top_level_matcher_operator_after_and() {
+        for second in ["-a", "-and", "-o", "-or", ","] {
+            let mut config = Config::default();
+
+            let result = build_top_level_matcher(&["-true", "-a", second, "-true"], &mut config);
+            match result {
+                Err(e) => assert_eq!(
+                    e.to_string(),
+                    nothing_before_operator_error(second).to_string()
+                ),
+                Ok(_) => panic!("{second} right after -a should fail"),
+            }
         }
     }
 
