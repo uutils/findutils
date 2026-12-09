@@ -10,6 +10,8 @@
 use std::fs;
 use std::io::{self, stderr, ErrorKind, Write};
 
+use uucore::error::strip_errno;
+
 use super::{Matcher, MatcherIO, WalkEntry};
 
 pub struct DeleteMatcher;
@@ -47,7 +49,12 @@ impl Matcher for DeleteMatcher {
             Err(e) if e.kind() == ErrorKind::NotFound && matcher_io.ignore_readdir_race() => true,
             Err(e) => {
                 matcher_io.set_exit_code(1);
-                writeln!(&mut stderr(), "Failed to delete {path_str}: {e}").unwrap();
+                let _ = writeln!(
+                    &mut stderr(),
+                    "{}: cannot delete '{path_str}': {}",
+                    crate::find::program_name(),
+                    strip_errno(&e)
+                );
                 false
             }
         }
