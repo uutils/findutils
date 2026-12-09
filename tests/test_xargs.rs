@@ -704,6 +704,16 @@ fn xargs_keeps_non_utf8_bytes() {
 }
 
 #[test]
+fn xargs_replace_empty_pattern() {
+    // As in GNU xargs, `-I ''` replaces an argument that is exactly empty.
+    ucmd()
+        .args(&["-I", "", "echo", "", "a-b"])
+        .pipe_in("x\ny\n")
+        .succeeds()
+        .stdout_is("x a-b\ny a-b\n");
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn xargs_echo_write_error() {
     ucmd()

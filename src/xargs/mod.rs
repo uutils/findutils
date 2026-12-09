@@ -190,7 +190,10 @@ fn replace_in_os_str(arg: &OsStr, pattern: &str, replacement: &OsStr) -> OsStrin
     let replacement = os_str_as_bytes_lossy(replacement);
     let pattern = pattern.as_bytes();
     if pattern.is_empty() {
-        return os_string_from_input(arg.into_owned());
+        // Like GNU xargs, an empty pattern only matches an argument that is
+        // itself empty; any other argument is left as it is.
+        let bytes = if arg.is_empty() { replacement } else { arg };
+        return os_string_from_input(bytes.into_owned());
     }
     let mut result = Vec::with_capacity(arg.len());
     let mut rest = &arg[..];
@@ -1629,6 +1632,18 @@ mod tests {
         assert_eq!(
             replace_in_os_str(OsStr::new("abc"), "{}", OsStr::new("xy")),
             "abc"
+        );
+    }
+
+    #[test]
+    fn replace_in_os_str_empty_pattern_only_matches_empty_arg() {
+        assert_eq!(
+            replace_in_os_str(OsStr::new(""), "", OsStr::new("xy")),
+            "xy"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::new("a-b"), "", OsStr::new("xy")),
+            "a-b"
         );
     }
 
