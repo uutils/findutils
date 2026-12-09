@@ -2619,7 +2619,7 @@ fn find_used() {
     let file = temp_dir.path().join("f");
     File::create(&file).unwrap();
     // Setting the access time also sets the change time to now.
-    let later = time::SystemTime::now() + time::Duration::from_secs(12 * 3600);
+    let later = time::SystemTime::now() + time::Duration::from_hours(12);
     filetime::set_file_atime(&file, later.into()).unwrap();
     let file = file.to_str().unwrap();
 
