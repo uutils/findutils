@@ -2709,6 +2709,32 @@ fn find_ls() {
 }
 
 #[test]
+#[cfg(unix)] // -exec rm removes the file between the walk and -ls
+fn find_ls_reports_entry_that_cannot_be_stat() {
+    // -ls used to panic when the entry could no longer be stat'ed (here: a
+    // file removed by an earlier predicate). GNU find prints one diagnostic
+    // per entry, sets the exit status to 1 and carries on with the rest.
+    let temp_dir = Builder::new().prefix("find_ls_gone_").tempdir().unwrap();
+    let a = temp_dir.path().join("a");
+    let b = temp_dir.path().join("b");
+    File::create(&a).expect("create test file a");
+    File::create(&b).expect("create test file b");
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-type", "f", "-exec", "rm", "{}", ";", "-ls"])
+        .fails()
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            a.display()
+        ))
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            b.display()
+        ))
+        .stdout_is("");
+}
+
+#[test]
 #[cfg(unix)] // TZ only reliably selects the local time zone on unix
 fn find_ls_uses_local_time() {
     let temp_dir = Builder::new().prefix("find_ls_time_").tempdir().unwrap();
