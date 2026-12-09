@@ -348,7 +348,7 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
             if config.interactive_exec {
                 return Err(From::from(
                     "option -files0-from reading from standard input cannot be combined \
-             with -ok, -okdir",
+                     with -ok, -okdir",
                 ));
             }
 
@@ -390,9 +390,7 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
 #[cfg(unix)]
 fn is_file_stdin(file: &std::fs::File) -> std::io::Result<bool> {
     let file_metadata = nix::sys::stat::fstat(file)?;
-    let Ok(stdin_metadata) = nix::sys::stat::fstat(io::stdin()) else {
-        return Ok(false);
-    };
+    let stdin_metadata = nix::sys::stat::fstat(io::stdin())?;
 
     Ok(file_metadata.st_dev == stdin_metadata.st_dev
         && file_metadata.st_ino == stdin_metadata.st_ino)
