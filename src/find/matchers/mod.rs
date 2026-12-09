@@ -516,7 +516,8 @@ fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
         #[cfg(any(unix, windows))]
         return Ok(Some(handle.into()));
     }
-    Ok(Some(File::create(path)?))
+    let file = File::create(path).map_err(Into::into);
+    Ok(Some(name_file(path, file)?))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
