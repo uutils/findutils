@@ -630,9 +630,8 @@ fn xargs_exec_not_found() {
     ucmd()
         .args(&["this-file-does-not-exist"])
         .fails_with_code(127)
-        .stderr_is(
-            "xargs: failed to run command 'this-file-does-not-exist': No such file or directory\n",
-        )
+        // The OS error wording differs between platforms.
+        .stderr_contains("xargs: failed to run command 'this-file-does-not-exist': ")
         .no_stdout();
 }
 
@@ -881,7 +880,7 @@ fn xargs_replace() {
         .args(&["-I", "echo", "_ _ bar"])
         .pipe_in("foo")
         .fails()
-        .stderr_contains("xargs: failed to run command '_ _ bar': No such file or directory");
+        .stderr_contains("xargs: failed to run command '_ _ bar': ");
 }
 
 #[test]
