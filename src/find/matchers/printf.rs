@@ -450,17 +450,17 @@ fn root_ancestor(file_info: &WalkEntry) -> &Path {
 /// A starting point is spelled out as given ("dir/" gives "dir/", "dir/."
 /// gives "."), not by its last normalised component, which `file_name()`
 /// returns for `-name`. Entries found while walking use `file_name()`.
-fn format_basename(file_info: &WalkEntry) -> Cow<'_, str> {
+fn format_basename(file_info: &WalkEntry) -> Cow<'_, [u8]> {
     #[cfg(unix)]
     if file_info.depth() == 0 {
-        return file_info.parent_and_name().1.to_string_lossy();
+        return uucore::os_str_as_bytes_lossy(file_info.parent_and_name().1);
     }
 
-    file_info.file_name().to_string_lossy()
+    uucore::os_str_as_bytes_lossy(file_info.file_name())
 }
 
 /// The %h directive: everything before the last element of the path.
-fn format_dirname(path: &Path) -> Cow<'_, str> {
+fn format_dirname(path: &Path) -> Cow<'_, [u8]> {
     // Cut at the last slash of the path as it was spelled, so that "a//b"
     // gives "a/" like GNU find and %h/%f still spells out %p. Path::parent()
     // would collapse the doubled slash.
@@ -472,24 +472,24 @@ fn format_dirname(path: &Path) -> Cow<'_, str> {
         // One character followed only by slashes ("a/", ".//", "//") is cut at
         // its last slash, keeping the others.
         if bytes.len() >= 2 && bytes[1..].iter().all(|&b| b == b'/') {
-            return String::from_utf8_lossy(&bytes[..bytes.len() - 1]);
+            return Cow::Borrowed(&bytes[..bytes.len() - 1]);
         }
         // A path of only slashes (the root) has nothing before it.
         let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
-            return "".into();
+            return Cow::Borrowed(b"");
         };
         match bytes[..last].iter().rposition(|&b| b == b'/') {
-            None => ".".into(),
-            Some(slash) => String::from_utf8_lossy(&bytes[..slash]),
+            None => Cow::Borrowed(b"."),
+            Some(slash) => Cow::Borrowed(&bytes[..slash]),
         }
     }
 
     #[cfg(not(unix))]
     match path.parent() {
-        None => "".into(),
-        Some(p) if p == Path::new("/") => "".into(),
-        Some(p) if p == Path::new("") => ".".into(),
-        Some(parent) => parent.to_string_lossy(),
+        None => Cow::Borrowed(b""),
+        Some(p) if p == Path::new("/") => Cow::Borrowed(b""),
+        Some(p) if p == Path::new("") => Cow::Borrowed(b"."),
+        Some(parent) => path_bytes(parent),
     }
 }
 
@@ -510,7 +510,7 @@ fn format_non_link_file_type(file_type: FileType) -> char {
 /// left alone, and every other directive is a string, cut to the precision.
 fn apply_precision_and_flags<'a>(
     directive: &FormatDirective,
-    content: Cow<'a, str>,
+    mut content: Cow<'a, [u8]>,
     precision: Option<usize>,
     flags: &Flags,
     width: Option<usize>,
@@ -519,44 +519,44 @@ fn apply_precision_and_flags<'a>(
     let octal = match directive {
         FormatDirective::Depth => false,
         FormatDirective::Permissions(PermissionsFormat::Octal) => true,
-        FormatDirective::Sparseness => return str_bytes(content),
+        FormatDirective::Sparseness => return content,
         _ => {
             // Like GNU find, the precision counts bytes, even inside a character.
-            let mut bytes = str_bytes(content);
             if let Some(precision) = precision {
-                match &mut bytes {
+                match &mut content {
                     Cow::Borrowed(b) => *b = &b[..precision.min(b.len())],
                     Cow::Owned(b) => b.truncate(precision),
                 }
             }
-            return bytes;
+            return content;
         }
     };
 
-    let mut digits = content.into_owned();
-    if precision == Some(0) && digits == "0" {
-        digits.clear();
+    let digits = if precision == Some(0) && content.as_ref() == b"0" {
+        &b""[..]
+    } else {
+        content.as_ref()
+    };
+    let mut zeros = precision.map_or(0, |precision| precision.saturating_sub(digits.len()));
+    if octal && flags.alternate && zeros == 0 && !digits.starts_with(b"0") {
+        zeros = 1;
     }
-    if let Some(precision) = precision {
-        let zeros = precision.saturating_sub(digits.len());
-        digits.insert_str(0, &"0".repeat(zeros));
-    }
-    if octal && flags.alternate && !digits.starts_with('0') {
-        digits.insert(0, '0');
-    }
-    let sign = match (octal, flags.plus, flags.space) {
-        (false, true, _) => "+",
-        (false, false, true) => " ",
-        _ => "",
+    let sign: &[u8] = match (octal, flags.plus, flags.space) {
+        (false, true, _) => b"+",
+        (false, false, true) => b" ",
+        _ => b"",
     };
     if let (Some(width), true) = (
         width,
         flags.zero && precision.is_none() && *justify == Justify::Right,
     ) {
-        let pad = width.saturating_sub(sign.len());
-        digits = format!("{digits:0>pad$}");
+        zeros = zeros.max(width.saturating_sub(sign.len() + digits.len()));
     }
-    format!("{sign}{digits}").into_bytes().into()
+    let mut out = Vec::with_capacity(sign.len() + zeros + digits.len());
+    out.extend_from_slice(sign);
+    out.resize(out.len() + zeros, b'0');
+    out.extend_from_slice(digits);
+    Cow::Owned(out)
 }
 
 fn str_bytes(s: Cow<'_, str>) -> Cow<'_, [u8]> {
@@ -566,11 +566,15 @@ fn str_bytes(s: Cow<'_, str>) -> Cow<'_, [u8]> {
     }
 }
 
+fn path_bytes(path: &Path) -> Cow<'_, [u8]> {
+    uucore::os_str_as_bytes_lossy(path.as_os_str())
+}
+
 fn format_directive<'entry>(
     file_info: &'entry WalkEntry,
     starting_point: Option<&'entry Path>,
     directive: &FormatDirective,
-) -> Result<Cow<'entry, str>, Box<dyn Error>> {
+) -> Result<Cow<'entry, [u8]>, Box<dyn Error>> {
     let meta = || file_info.metadata();
 
     // NOTE ON QUOTING:
@@ -582,7 +586,9 @@ fn format_directive<'entry>(
     let res: Cow<'entry, str> = match directive {
         FormatDirective::AccessTime(tf) => tf.apply(meta()?.accessed()?)?,
 
-        FormatDirective::Basename => format_basename(file_info),
+        FormatDirective::Basename => {
+            return Ok(format_basename(file_info));
+        }
 
         FormatDirective::Blocks { large_blocks } => {
             #[cfg(unix)]
@@ -626,7 +632,9 @@ fn format_directive<'entry>(
         // - "." also returns "."
         // - ".." returns "." (???)
         // These are all (thankfully) documented on the find(1) man page.
-        FormatDirective::Dirname => format_dirname(file_info.path()),
+        FormatDirective::Dirname => {
+            return Ok(format_dirname(file_info.path()));
+        }
 
         #[cfg(not(unix))]
         FormatDirective::Filesystem => "".into(),
@@ -671,16 +679,19 @@ fn format_directive<'entry>(
         // its trailing slash.
         FormatDirective::Path {
             strip_starting_point: false,
-        } => file_info.path().to_string_lossy(),
+        } => return Ok(path_bytes(file_info.path())),
         FormatDirective::Path {
             strip_starting_point: true,
-        } => file_info
-            .path()
-            .strip_prefix(root_ancestor(file_info))
-            // safe to unwrap: the prefix is derived *from* the path to begin
-            // with, so it cannot be invalid.
-            .unwrap()
-            .to_string_lossy(),
+        } => {
+            return Ok(path_bytes(
+                file_info
+                    .path()
+                    .strip_prefix(root_ancestor(file_info))
+                    // safe to unwrap: the prefix is derived *from* the path to begin
+                    // with, so it cannot be invalid.
+                    .unwrap(),
+            ));
+        }
 
         FormatDirective::Permissions(PermissionsFormat::Symbolic) => {
             uucore::fs::display_permissions(meta()?, true).into()
@@ -713,20 +724,26 @@ fn format_directive<'entry>(
             }
         }
 
-        FormatDirective::StartingPoint => starting_point
-            .unwrap_or_else(|| root_ancestor(file_info))
-            .to_string_lossy(),
+        FormatDirective::StartingPoint => {
+            return Ok(path_bytes(
+                starting_point.unwrap_or_else(|| root_ancestor(file_info)),
+            ));
+        }
 
         FormatDirective::SymlinkTarget => {
             // Followed links have their target's type; dangling links remain symlinks.
             if file_info.file_type().is_symlink() {
-                fs::read_link(file_info.path())?
-                    .to_string_lossy()
-                    .into_owned()
-                    .into()
-            } else {
-                "".into()
+                let target = fs::read_link(file_info.path())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::ffi::OsStringExt;
+
+                    return Ok(Cow::Owned(target.into_os_string().into_vec()));
+                }
+                #[cfg(not(unix))]
+                return Ok(Cow::Owned(path_bytes(&target).into_owned()));
             }
+            return Ok(Cow::Borrowed(b""));
         }
 
         FormatDirective::Type { follow_links } => if file_info.file_type().is_symlink() {
@@ -760,7 +777,7 @@ fn format_directive<'entry>(
         }
     };
 
-    Ok(res)
+    Ok(str_bytes(res))
 }
 
 /// This matcher prints information about its files to stdout, following GNU
@@ -947,7 +964,11 @@ mod tests {
             (".//", "./"),
             ("///", "//"),
         ] {
-            assert_eq!(format_dirname(Path::new(path)), expected, "path {path:?}");
+            assert_eq!(
+                format_dirname(Path::new(path)).as_ref(),
+                expected.as_bytes(),
+                "path {path:?}"
+            );
         }
     }
 
@@ -970,7 +991,11 @@ mod tests {
             ("/a", "a"),
         ] {
             let entry = get_dir_entry_for(path, "");
-            assert_eq!(format_basename(&entry), expected, "path {path:?}");
+            assert_eq!(
+                format_basename(&entry).as_ref(),
+                expected.as_bytes(),
+                "path {path:?}"
+            );
         }
     }
 
@@ -1356,6 +1381,60 @@ mod tests {
         let mut out = Vec::new();
         matcher.print(&file_info, None, &mut out).unwrap();
         assert_eq!(b"\xc3\xa9_|   \xc3\xa9|\xc3    |", out.as_slice());
+    }
+
+    #[cfg(unix)]
+    #[rstest::rstest]
+    #[case::printf(false)]
+    #[case::fprintf(true)]
+    fn test_printf_preserves_raw_unix_path_bytes(#[case] writes_file: bool) {
+        use crate::find::matchers::Follow;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // Use a synthetic entry so this test can run on APFS, which rejects
+        // non-UTF-8 filenames.
+        let path = b"root\xfa/dir\xfe/caf\xc3\xa9\xff";
+        let entry = WalkEntry::new(OsStr::from_bytes(path), 2, Follow::Never);
+        let starting_point = Path::new(OsStr::from_bytes(b"root\xfa/"));
+
+        let temp_dir = Builder::new()
+            .prefix("printf_raw_unix_path_bytes_")
+            .tempdir()
+            .unwrap();
+        let output_path = temp_dir.path().join("out");
+        let output_file = if writes_file {
+            Some((File::create(&output_path).unwrap(), output_path.clone()))
+        } else {
+            None
+        };
+
+        let matcher = Printf::new("%p|%P|%f|%h|%H|%.6f|%9f|", output_file).unwrap();
+        let deps = FakeDependencies::new();
+        let mut matcher_io = deps.new_matcher_io();
+        matcher_io.starting_point = Some(starting_point);
+        assert!(matcher.matches(&entry, &mut matcher_io));
+
+        let expected: &[u8] =
+            b"root\xfa/dir\xfe/caf\xc3\xa9\xff|dir\xfe/caf\xc3\xa9\xff|caf\xc3\xa9\xff|root\xfa/dir\xfe|root\xfa/|caf\xc3\xa9\xff|   caf\xc3\xa9\xff|";
+        if writes_file {
+            assert_eq!(std::fs::read(&output_path).unwrap(), expected);
+            assert_eq!(deps.output.borrow().get_ref().as_slice(), []);
+        } else {
+            assert_eq!(deps.output.borrow().get_ref().as_slice(), expected);
+        }
+
+        // For these starting points, `%f` keeps the trailing slash. With
+        // `b"\xfe/"`, `%h` returns the single byte before the slash.
+        let depth0_dir = WalkEntry::new(OsStr::from_bytes(b"dir\xfe/"), 0, Follow::Never);
+        let single_byte_dir = WalkEntry::new(OsStr::from_bytes(b"\xfe/"), 0, Follow::Never);
+        let matcher = Printf::new("%f|%h", None).unwrap();
+        let mut out = Vec::new();
+        matcher.print(&depth0_dir, None, &mut out).unwrap();
+        assert_eq!(out, b"dir\xfe/|.");
+        out.clear();
+        matcher.print(&single_byte_dir, None, &mut out).unwrap();
+        assert_eq!(out, b"\xfe/|\xfe");
     }
 
     #[test]
