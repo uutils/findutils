@@ -2270,6 +2270,78 @@ fn find_print_preserves_non_utf8_filenames(
     }
 }
 
+// APFS rejects non-UTF-8 filenames; printf unit tests cover raw bytes there.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[rstest::rstest]
+#[case::printf(false)]
+#[case::fprintf(true)]
+fn find_printf_preserves_non_utf8_paths_and_symlink_targets(#[case] writes_file: bool) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = Builder::new()
+        .prefix("find_printf_bytes_")
+        .tempdir()
+        .unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    fs::create_dir(temp_dir.path().join(OsStr::from_bytes(b"d/dir\xfe"))).unwrap();
+    File::create(temp_dir.path().join("d/ascii")).unwrap();
+    File::create(
+        temp_dir
+            .path()
+            .join(OsStr::from_bytes(b"d/dir\xfe/caf\xc3\xa9\x80")),
+    )
+    .unwrap();
+    File::create(
+        temp_dir
+            .path()
+            .join(OsStr::from_bytes(b"d/dir\xfe/file\xff")),
+    )
+    .unwrap();
+    symlink(OsStr::from_bytes(b"t\xfdgt"), temp_dir.path().join("d/sym")).unwrap();
+
+    let format = "%p|%P|%f|%h|%l|%5.2l|%.5f|%8f|\n";
+    let mut cmd = ucmd();
+    cmd.current_dir(temp_dir.path()).env("LC_ALL", "C").args(&[
+        "d",
+        "-sorted",
+        "-mindepth",
+        "1",
+        "(",
+        "-type",
+        "f",
+        "-o",
+        "-type",
+        "l",
+        ")",
+    ]);
+    if writes_file {
+        cmd.args(&["-fprintf", "out", format]);
+    } else {
+        cmd.args(&["-printf", format]);
+    }
+
+    let mut expected = Vec::new();
+    for line in [
+        b"d/ascii|ascii|ascii|d||     |ascii|   ascii|".as_slice(),
+        b"d/dir\xfe/caf\xc3\xa9\x80|dir\xfe/caf\xc3\xa9\x80|caf\xc3\xa9\x80|d/dir\xfe||     |caf\xc3\xa9|  caf\xc3\xa9\x80|",
+        b"d/dir\xfe/file\xff|dir\xfe/file\xff|file\xff|d/dir\xfe||     |file\xff|   file\xff|",
+        b"d/sym|sym|sym|d|t\xfdgt|   t\xfd|sym|     sym|",
+    ] {
+        expected.extend_from_slice(line);
+        expected.push(b'\n');
+    }
+
+    let result = cmd.succeeds();
+    result.no_stderr();
+    if writes_file {
+        result.no_stdout();
+        assert_eq!(fs::read(temp_dir.path().join("out")).unwrap(), expected);
+    } else {
+        result.stdout_is_bytes(&expected);
+    }
+}
+
 #[test]
 fn find_fprint_dev_stdout_writes_to_standard_output() {
     // A redirected stdout must not be truncated or overwritten by -fprint,
