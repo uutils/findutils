@@ -1152,3 +1152,30 @@ fn xargs_replace_unterminated_quote() {
         .stderr_contains("unmatched single quote")
         .no_stdout();
 }
+
+#[test]
+fn xargs_long_option_unique_prefix() {
+    // Like GNU getopt_long, a long option can be shortened to any unique prefix.
+    ucmd()
+        .args(&["--max-arg=1", "echo"])
+        .pipe_in("a b\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+    ucmd()
+        .args(&["--nu", "echo"])
+        .pipe_in("a b\0c\0")
+        .succeeds()
+        .stdout_only("a b c\n");
+    // The value of a shortened option is not mistaken for the command.
+    ucmd()
+        .args(&["--max-a", "1", "-ec", "echo"])
+        .pipe_in("a b c d\n")
+        .succeeds()
+        .stdout_only("a\nb\n");
+    // An ambiguous prefix is still an error.
+    ucmd()
+        .args(&["--max", "1", "echo"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("unexpected argument '--max' found");
+}
