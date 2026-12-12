@@ -1175,7 +1175,6 @@ fn xargs_long_option_unique_prefix() {
     // An ambiguous prefix is still an error.
     ucmd()
         .args(&["--max", "1", "echo"])
-        .pipe_in("a\n")
         .fails_with_code(1)
         .no_stdout()
         .stderr_contains("unexpected argument '--max' found");
