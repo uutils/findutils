@@ -278,14 +278,14 @@ fn signed_age_secs(age: Duration, is_negative: bool) -> i64 {
     }
 }
 
-/// Age in whole minutes for `-amin`, `-cmin` and `-mmin`. A part minute counts
-/// as a whole one, so a file 20 seconds old is 1 minute old.
-fn age_in_minutes(age: Duration, is_negative: bool) -> i64 {
+/// Age in whole minutes for `-amin`, `-cmin` and `-mmin`. With `round_up` a part
+/// minute counts as a whole one, so a file 20 seconds old is 1 minute old.
+fn age_in_minutes(age: Duration, is_negative: bool, round_up: bool) -> i64 {
     let secs = signed_age_secs(age, is_negative);
     if is_negative {
         return secs / 60 - 1;
     }
-    let part_minute = secs % 60 != 0 || age.subsec_nanos() != 0;
+    let part_minute = round_up && (secs % 60 != 0 || age.subsec_nanos() != 0);
     secs / 60 + i64::from(part_minute)
 }
 
@@ -405,7 +405,11 @@ impl FileAgeRangeMatcher {
                 e.duration()
             }
         };
-        Ok(self.minutes.imatches(age_in_minutes(age, is_negative)))
+        // GNU counts a part minute for N and +N, but -N compares the exact age.
+        let round_up = !matches!(self.minutes, ComparableValue::LessThan(_));
+        Ok(self
+            .minutes
+            .imatches(age_in_minutes(age, is_negative, round_up)))
     }
 
     pub fn new(file_time_type: FileTimeType, minutes: ComparableValue, today_start: bool) -> Self {
@@ -1024,16 +1028,59 @@ mod tests {
     #[test]
     fn age_in_minutes_counts_part_minute_as_whole() {
         let secs = Duration::from_secs;
-        assert_eq!(age_in_minutes(Duration::ZERO, false), 0);
-        assert_eq!(age_in_minutes(Duration::from_millis(1), false), 1);
-        assert_eq!(age_in_minutes(secs(20), false), 1);
-        assert_eq!(age_in_minutes(secs(60), false), 1);
-        assert_eq!(age_in_minutes(secs(75), false), 2);
-        assert_eq!(age_in_minutes(secs(150), false), 3);
-        assert_eq!(age_in_minutes(secs(u64::MAX), false), i64::MAX / 60 + 1);
+        assert_eq!(age_in_minutes(Duration::ZERO, false, true), 0);
+        assert_eq!(age_in_minutes(Duration::from_millis(1), false, true), 1);
+        assert_eq!(age_in_minutes(secs(20), false, true), 1);
+        assert_eq!(age_in_minutes(secs(60), false, true), 1);
+        assert_eq!(age_in_minutes(secs(75), false, true), 2);
+        assert_eq!(age_in_minutes(secs(150), false, true), 3);
+        assert_eq!(
+            age_in_minutes(secs(u64::MAX), false, true),
+            i64::MAX / 60 + 1
+        );
         // Future times keep the rounding they had before.
-        assert_eq!(age_in_minutes(secs(20), true), -1);
-        assert_eq!(age_in_minutes(secs(75), true), -2);
+        assert_eq!(age_in_minutes(secs(20), true, true), -1);
+        assert_eq!(age_in_minutes(secs(75), true, true), -2);
+        // -N keeps the part minute out.
+        assert_eq!(age_in_minutes(secs(20), false, false), 0);
+        assert_eq!(age_in_minutes(secs(60), false, false), 1);
+        assert_eq!(age_in_minutes(secs(75), false, false), 1);
+        assert_eq!(age_in_minutes(secs(20), true, false), -1);
+    }
+
+    #[test]
+    fn file_age_range_matcher_part_minute() {
+        let temp_dir = Builder::new().prefix("age_range").tempdir().unwrap();
+        let temp_dir_path = temp_dir.path().to_string_lossy();
+        File::create(temp_dir.path().join("f")).expect("create temp file");
+        let file = get_dir_entry_for(&temp_dir_path, "f");
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        let matches_at = |now: SystemTime, minutes: ComparableValue| {
+            let mut deps = FakeDependencies::new();
+            deps.set_time(now);
+            FileAgeRangeMatcher::new(FileTimeType::Modified, minutes, false)
+                .matches(&file, &mut deps.new_matcher_io())
+        };
+        let ago = |secs: u64| mtime + Duration::from_secs(secs);
+
+        // -N compares the exact age, so anything under N minutes matches.
+        assert!(matches_at(ago(30), ComparableValue::LessThan(1)));
+        assert!(matches_at(ago(75), ComparableValue::LessThan(2)));
+        assert!(!matches_at(ago(60), ComparableValue::LessThan(1)));
+        assert!(!matches_at(ago(61), ComparableValue::LessThan(1)));
+        // N and +N count a part minute as a whole one.
+        assert!(matches_at(ago(30), ComparableValue::EqualTo(1)));
+        assert!(matches_at(ago(60), ComparableValue::EqualTo(1)));
+        assert!(matches_at(ago(61), ComparableValue::EqualTo(2)));
+        assert!(matches_at(ago(61), ComparableValue::MoreThan(1)));
+        assert!(!matches_at(ago(60), ComparableValue::MoreThan(1)));
+        assert!(!matches_at(mtime, ComparableValue::MoreThan(0)));
+        assert!(matches_at(mtime, ComparableValue::EqualTo(0)));
+        // A future time only matches -N.
+        let future = mtime - Duration::from_secs(30);
+        assert!(matches_at(future, ComparableValue::LessThan(1)));
+        assert!(!matches_at(future, ComparableValue::EqualTo(0)));
+        assert!(!matches_at(future, ComparableValue::MoreThan(0)));
     }
 
     #[test]

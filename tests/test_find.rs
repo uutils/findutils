@@ -1988,12 +1988,15 @@ fn find_newer_xy() {
 #[case::amin_150s_is_3("-amin", "3", 150, true)]
 #[case::amin_more_than_1("-amin", "+1", 75, true)]
 #[case::amin_20s_not_more_than_1("-amin", "+1", 20, false)]
-#[case::amin_less_than_2("-amin", "-2", 75, false)]
+#[case::amin_less_than_2("-amin", "-2", 75, true)]
+#[case::amin_20s_less_than_1("-amin", "-1", 20, true)]
+#[case::amin_75s_not_less_than_1("-amin", "-1", 75, false)]
+#[case::mmin_20s_less_than_1("-mmin", "-1", 20, true)]
 #[case::mmin_20s("-mmin", "1", 20, true)]
 #[case::mmin_75s_is_2("-mmin", "2", 75, true)]
 #[case::mmin_more_than_1("-mmin", "+1", 75, true)]
 #[case::mmin_20s_not_more_than_1("-mmin", "+1", 20, false)]
-fn find_min_rounds_part_minute_up(
+fn find_min_part_minute(
     #[case] test: &str,
     #[case] arg: &str,
     #[case] age_secs: u64,
