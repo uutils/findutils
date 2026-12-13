@@ -205,6 +205,22 @@ pub struct WalkEntry {
     meta: OnceCell<Result<Metadata, WalkError>>,
 }
 
+/// Directory prefix and basename of a Unix starting point, as used by
+/// -execdir and -printf %f. Keep one trailing slash on the basename.
+#[cfg(unix)]
+fn split_starting_point(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
+        // The root is its own working directory and argument.
+        return (b"/", b"/");
+    };
+    let start = bytes[..last]
+        .iter()
+        .rposition(|&b| b == b'/')
+        .map_or(0, |i| i + 1);
+    let end = (last + 2).min(bytes.len());
+    (&bytes[..start], &bytes[start..end])
+}
+
 impl WalkEntry {
     /// Create a new WalkEntry for a specific file.
     pub fn new(path: impl Into<PathBuf>, depth: usize, follow: Follow) -> Self {
@@ -282,6 +298,24 @@ impl WalkEntry {
             }
             Entry::WalkDir(ent) => ent.file_name(),
         }
+    }
+
+    /// The directory and name for -execdir. A starting point can end in
+    /// an explicit "." or a slash, both of which `Path::file_name` normalizes away.
+    pub(super) fn parent_and_name(&self) -> (&Path, &OsStr) {
+        let path = self.path();
+        #[cfg(unix)]
+        if self.depth() == 0 && !path.as_os_str().is_empty() {
+            use std::os::unix::ffi::OsStrExt;
+
+            let (parent, name) = split_starting_point(path.as_os_str().as_bytes());
+            return (OsStr::from_bytes(parent).as_ref(), OsStr::from_bytes(name));
+        }
+
+        (
+            path.parent().unwrap_or(path),
+            path.file_name().unwrap_or(path.as_os_str()),
+        )
     }
 
     /// Get the depth of this entry below the root.
