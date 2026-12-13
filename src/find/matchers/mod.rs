@@ -284,7 +284,7 @@ pub trait Matcher: 'static {
     }
 
     /// Notification that find is leaving a given directory.
-    fn finished_dir(&self, _finished_directory: &Path, _matcher_io: &mut MatcherIO) {}
+    fn finished_dir(&self, _matcher_io: &mut MatcherIO) {}
 
     /// Notification that find has finished processing all directories -
     /// allowing for any cleanup that isn't suitable for destructors (e.g.
@@ -305,8 +305,8 @@ impl Matcher for Box<dyn Matcher> {
         (**self).has_side_effects()
     }
 
-    fn finished_dir(&self, finished_directory: &Path, matcher_io: &mut MatcherIO) {
-        (**self).finished_dir(finished_directory, matcher_io);
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
+        (**self).finished_dir(matcher_io);
     }
 
     fn finished(&self, matcher_io: &mut MatcherIO) {
