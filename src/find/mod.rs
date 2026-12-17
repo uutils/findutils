@@ -1361,7 +1361,7 @@ mod tests {
 
         for &x in &x_options {
             for &y in &y_options {
-                let arg = &format!("-newer{x}{y}").to_string();
+                let arg = &format!("-newer{x}{y}");
                 let deps = FakeDependencies::new();
                 let rc = find_main(
                     &[
@@ -1400,7 +1400,7 @@ mod tests {
     fn test_find_newer_xy_have_not_birthed_time_filesystem() {
         let y_options = ["a", "c", "m"];
         for &y in &y_options {
-            let arg = &format!("-newerB{y}").to_string();
+            let arg = &format!("-newerB{y}");
             let deps = FakeDependencies::new();
             let rc = find_main(
                 &[
