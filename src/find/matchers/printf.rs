@@ -1787,9 +1787,11 @@ mod tests {
         let new_file_name = "newFile";
         File::create(temp_dir.path().join(new_file_name)).expect("create temp file");
 
+        // SAFETY: getuid() has no preconditions and cannot fail.
         let uid = unsafe { uucore::libc::getuid() };
         let user = uucore::entries::uid2usr(uid).unwrap_or(uid.to_string());
 
+        // SAFETY: getgid() has no preconditions and cannot fail.
         let gid = unsafe { uucore::libc::getgid() };
         let group = uucore::entries::gid2grp(gid).unwrap_or(gid.to_string());
 

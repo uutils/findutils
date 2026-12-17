@@ -94,6 +94,10 @@ panic = "abort"
 inherits = "release"
 
 [lints.clippy]
+# Rules adopted from the Google Rust style guide:
+# https://google.github.io/styleguide/rustguide.html
+undocumented_unsafe_blocks = "warn" # every unsafe block needs a `// SAFETY:` comment
+
 all = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
