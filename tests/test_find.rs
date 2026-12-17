@@ -2872,6 +2872,54 @@ fn find_ls_reports_entry_that_cannot_be_stat() {
 }
 
 #[test]
+#[cfg(unix)] // -exec rm removes the file between the walk and -ls
+fn find_ls_silent_on_vanished_entry_with_ignore_readdir_race() {
+    // The delete matcher already treats a file that vanished since the
+    // directory read as ignorable under -ignore_readdir_race; -ls now does
+    // the same. The starting point itself (depth 0) is never a race victim
+    // and stays reported.
+    let temp_dir = Builder::new().prefix("find_ls_race_").tempdir().unwrap();
+    let a = temp_dir.path().join("a");
+    File::create(&a).expect("create test file a");
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&[
+            "-ignore_readdir_race",
+            "-type",
+            "f",
+            "-exec",
+            "rm",
+            "{}",
+            ";",
+            "-ls",
+        ])
+        .succeeds()
+        .stderr_is("")
+        .stdout_is("");
+}
+
+#[test]
+#[cfg(unix)] // the missing starting point only exists as a path
+fn find_ls_reports_missing_start_point_with_ignore_readdir_race() {
+    // A missing starting point is a stat failure at depth 0, not a race
+    // against the directory read, so -ignore_readdir_race does not silence
+    // it: the diagnostic names the start point, which the stat error itself
+    // does not carry.
+    let temp_dir = Builder::new().prefix("find_ls_start_").tempdir().unwrap();
+    let missing = temp_dir.path().join("gone");
+    ucmd()
+        .arg(&missing)
+        .arg("-ignore_readdir_race")
+        .arg("-ls")
+        .fails()
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            missing.display()
+        ))
+        .stdout_is("");
+}
+
+#[test]
 #[cfg(unix)] // TZ only reliably selects the local time zone on unix
 fn find_ls_uses_local_time() {
     let temp_dir = Builder::new().prefix("find_ls_time_").tempdir().unwrap();
