@@ -199,7 +199,7 @@ mod tests {
         );
 
         // should not match fs type
-        let matcher = super::FileSystemMatcher::new(target_fs_type.clone() + "foo");
+        let matcher = super::FileSystemMatcher::new(format!("{target_fs_type}foo"));
         assert!(
             !matcher.matches(&file_info, &mut matcher_io),
             "{} should not match {}",

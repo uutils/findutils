@@ -97,6 +97,7 @@ inherits = "release"
 # Rules adopted from the Google Rust style guide:
 # https://google.github.io/styleguide/rustguide.html
 undocumented_unsafe_blocks = "warn" # every unsafe block needs a `// SAFETY:` comment
+string_add = "warn"                 # build strings with format!/write!, not `+`
 
 all = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
