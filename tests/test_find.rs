@@ -1450,7 +1450,7 @@ fn find_newermt_uses_local_time() {
             .succeeds();
         let mut names: Vec<_> = result.stdout_str().lines().collect();
         names.sort_unstable();
-        assert_eq!(names.join("\n") + "\n", expected, "TZ={tz}");
+        assert_eq!(format!("{}\n", names.join("\n")), expected, "TZ={tz}");
     }
 }
 
