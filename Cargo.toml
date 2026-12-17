@@ -27,7 +27,7 @@ parse_datetime = "0.18.0"
 regex = "1.12"
 uucore = { version = "0.13.0", features = ["diagnostics", "entries", "fs", "fsext", "mode", "quoting-style"] }
 walkdir = "2.5"
-itertools = "0.15.0"
+itertools = "0.16.0"
 thiserror = "2.0.12"
 
 # uucore depends on rustix without its `std` feature, which leaves
