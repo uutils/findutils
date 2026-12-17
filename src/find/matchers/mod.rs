@@ -2386,7 +2386,7 @@ mod tests {
         for &x in &x_options {
             for &y in &y_options {
                 let eq: (String, String) = (String::from(x), String::from(y));
-                let arg = parse_str_to_newer_args(&format!("-newer{x}{y}").to_string()).unwrap();
+                let arg = parse_str_to_newer_args(&format!("-newer{x}{y}")).unwrap();
                 assert_eq!(eq, arg);
             }
         }
