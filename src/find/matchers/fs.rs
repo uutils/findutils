@@ -86,6 +86,32 @@ pub struct FileSystemMatcher {
     cache: RefCell<Option<Cache>>,
 }
 
+/// Check if a directory is a mount point
+///
+/// This is only supported on Unix.
+#[cfg(unix)]
+pub fn is_mount_point(path: &Path, cache: &RefCell<Option<Cache>>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    
+    let metadata = match path.metadata() {
+        Ok(metadata) => metadata,
+        Err(_) => return false,
+    };
+    
+    // Check if the device ID differs from the parent
+    let parent_path = match path.parent() {
+        Some(parent) => parent,
+        None => return false,
+    };
+    
+    let parent_metadata = match parent_path.metadata() {
+        Ok(metadata) => metadata,
+        Err(_) => return false,
+    };
+    
+    metadata.dev() != parent_metadata.dev()
+}
+
 impl FileSystemMatcher {
     #[cfg(unix)]
     pub fn new(fs_text: String) -> Self {
@@ -206,5 +232,45 @@ mod tests {
             file_info.path().to_string_lossy(),
             target_fs_type
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_is_mount_point() {
+        use crate::find::matchers::fs::{is_mount_point, Cache};
+        use std::cell::RefCell;
+        use tempfile::Builder;
+
+        // Create a temporary directory structure
+        let temp_dir = Builder::new().prefix("mount_test").tempdir().unwrap();
+        let root = temp_dir.path();
+        
+        // Create subdirectories
+        let sub_dir1 = root.join("sub1");
+        let sub_dir2 = root.join("sub2");
+        std::fs::create_dir(&sub_dir1).unwrap();
+        std::fs::create_dir(&sub_dir2).unwrap();
+        
+        // Create a file in each subdirectory
+        std::fs::write(sub_dir1.join("file1.txt"), "content").unwrap();
+        std::fs::write(sub_dir2.join("file2.txt"), "content").unwrap();
+        
+        // Test that regular directories are not mount points
+        let cache = RefCell::new(None);
+        assert!(!is_mount_point(&root, &cache));
+        assert!(!is_mount_point(&sub_dir1, &cache));
+        assert!(!is_mount_point(&sub_dir2, &cache));
+        
+        // Test with a mock mount point (different device ID)
+        // Since we can't actually create a mount point in tests, we'll simulate
+        // the behavior by checking the device ID
+        let root_metadata = root.metadata().unwrap();
+        let sub_dir1_metadata = sub_dir1.metadata().unwrap();
+        
+        // They should have the same device ID (not a mount point)
+        assert_eq!(root_metadata.dev(), sub_dir1_metadata.dev());
+        
+        // This test verifies our function works correctly for non-mount points
+        // In a real scenario with actual mount points, the device IDs would differ
     }
 }

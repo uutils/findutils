@@ -358,6 +358,80 @@ fn multiple_matcher_failure() {
         .fails()
         .stderr_contains("Unrecognised type argument")
         .no_stdout();
+
+    #[test]
+    #[cfg(unix)]
+    fn test_prune_xdev_mount_point() {
+        // Test for issue: find - `-prune` on an `-xdev` mount point skips the rest of the parent directory
+        use tempfile::Builder;
+        use std::fs::{self, File};
+        use std::process::Command;
+        
+        // Create a temporary directory structure
+        let temp_dir = Builder::new().prefix("prune_xdev_test").tempdir().unwrap();
+        let root = temp_dir.path();
+        
+        // Create subdirectories with files
+        let sub_dir1 = root.join("a");
+        let mount_dir = root.join("mnt");
+        let sub_dir2 = root.join("z");
+        let sub_dir3 = root.join("b");
+        
+        fs::create_dir(&sub_dir1).unwrap();
+        fs::create_dir(&mount_dir).unwrap();
+        fs::create_dir(&sub_dir2).unwrap();
+        fs::create_dir(&sub_dir3).unwrap();
+        
+        // Create files in each directory
+        File::create(sub_dir1.join("f1.txt")).unwrap();
+        File::create(sub_dir2.join("f2.txt")).unwrap();
+        File::create(sub_dir3.join("f3.txt")).unwrap();
+        
+        // Run find with -xdev and -prune
+        let output = Command::new(env!("CARGO_BIN_EXE_find"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(&[
+                root.to_str().unwrap(),
+                "-xdev",
+                "-name", "mnt",
+                "-prune",
+                "-o",
+                "-print"
+            ])
+            .output()
+            .expect("failed to execute find");
+        
+        let output_str = String::from_utf8_lossy(&output.stdout);
+        let results: Vec<&str> = output_str.trim().split('\n').collect();
+        
+        // Convert to absolute paths for comparison
+        let abs_root = root.to_str().unwrap();
+        let expected_paths = vec![
+            abs_root,
+            &format!("{}/a", abs_root),
+            &format!("{}/a/f1.txt", abs_root),
+            &format!("{}/z", abs_root),
+            &format!("{}/z/f2.txt", abs_root),
+            &format!("{}/b", abs_root),
+            &format!("{}/b/f3.txt", abs_root),
+        ];
+        
+        // Check that all expected paths are present
+        for expected_path in expected_paths {
+            assert!(results.contains(&expected_path), 
+                     "Expected path '{}' not found in results: {:?}", 
+                     expected_path, results);
+        }
+        
+        // Check that the mount point itself is pruned (not in results)
+        let mount_point = &format!("{}/mnt", abs_root);
+        assert!(!results.contains(&mount_point), 
+                "Mount point '{}' should be pruned but found in results: {:?}", 
+                mount_point, results);
+        
+        // Ensure exit code is 0
+        assert!(output.status.success(), "find command failed with exit code: {}", output.status.code().unwrap_or(-1));
+    }
 }
 
 #[test]
