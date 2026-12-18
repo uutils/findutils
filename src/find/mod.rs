@@ -324,11 +324,7 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     }
 
     let paths_start = i;
-    while i < args.len()
-        && (args[i] == "-" || !args[i].starts_with('-'))
-        && args[i] != "!"
-        && args[i] != "("
-    {
+    while i < args.len() && is_path_word(args[i]) && args[i] != "!" && args[i] != "(" {
         paths.push(args[i].to_string());
         i += 1;
     }
@@ -628,6 +624,12 @@ fn print_version(deps: &dyn Dependencies) -> Result<(), io::Error> {
         "find {}",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// Whether a command-line word is a file name rather than an option: any
+/// word not starting with `-`, or a lone `-`.
+pub(crate) fn is_path_word(arg: &str) -> bool {
+    arg == "-" || !arg.starts_with('-')
 }
 
 /// The name `find` was invoked as, for prefixing its messages: the base name
