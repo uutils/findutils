@@ -413,6 +413,42 @@ fn convert_arg_to_comparable_value(
     )))
 }
 
+/// Parses the argument of `-atime`, `-ctime` and `-mtime`, which, unlike other
+/// numeric arguments, may have a fractional part (`1.5`, `.5` or `2.`).
+///
+/// Returns the whole part as a `ComparableValue` and the fractional part
+/// separately, so the whole part is compared exactly as before.
+fn convert_arg_to_time_value(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<(ComparableValue, f64), Box<dyn Error>> {
+    let re = Regex::new(r"^([-+]?)[-+]?(\d*)(?:\.(\d*))?$")?;
+    if let Some(groups) = re.captures(value_as_string) {
+        let whole = &groups[2];
+        let fraction = groups.get(3).map_or("", |m| m.as_str());
+        if !whole.is_empty() || !fraction.is_empty() {
+            let whole = if whole.is_empty() { "0" } else { whole };
+            let fraction = if fraction.is_empty() {
+                0.0
+            } else {
+                format!("0.{fraction}").parse::<f64>()?
+            };
+            if let Ok(val) = whole.parse::<u64>() {
+                let value = match &groups[1] {
+                    "+" => ComparableValue::MoreThan(val),
+                    "-" => ComparableValue::LessThan(val),
+                    _ => ComparableValue::EqualTo(val),
+                };
+                return Ok((value, fraction));
+            }
+        }
+    }
+    Err(From::from(format!(
+        "Expected a decimal number (with optional + or - prefix) argument \
+         to {option_name}, but got `{value_as_string}'"
+    )))
+}
+
 fn convert_arg_to_comparable_value_and_suffix(
     option_name: &str,
     value_as_string: &str,
@@ -941,9 +977,13 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let (days, fraction) = convert_arg_to_time_value(args[i], args[i + 1])?;
                 i += 1;
-                Some(FileTimeMatcher::new(file_time_type, days, config.today_start).into_box())
+                Some(
+                    FileTimeMatcher::new(file_time_type, days, config.today_start)
+                        .with_fraction(fraction)
+                        .into_box(),
+                )
             }
             Predicate::Min(file_time_type) => {
                 if i >= args.len() - 1 {
@@ -1991,9 +2031,9 @@ mod tests {
     fn build_top_level_matcher_bad_ctime_value() {
         let mut config = Config::default();
 
-        if let Err(e) = build_top_level_matcher(&["-ctime", "-123."], &mut config) {
+        if let Err(e) = build_top_level_matcher(&["-ctime", "-1.2.3"], &mut config) {
             assert!(
-                e.to_string().contains("Expected a decimal integer"),
+                e.to_string().contains("Expected a decimal number"),
                 "bad description: {e}"
             );
         } else {
@@ -2280,6 +2320,30 @@ mod tests {
             convert_arg_to_comparable_value("test", "++10").unwrap(),
             ComparableValue::MoreThan(10),
         );
+    }
+
+    #[test]
+    fn convert_arg_to_time_value_test() {
+        for (arg, value, fraction) in [
+            ("10", ComparableValue::EqualTo(10), 0.0),
+            ("+1.5", ComparableValue::MoreThan(1), 0.5),
+            ("-.25", ComparableValue::LessThan(0), 0.25),
+            ("2.", ComparableValue::EqualTo(2), 0.0),
+            ("-+1.5", ComparableValue::LessThan(1), 0.5),
+        ] {
+            assert_eq!(
+                convert_arg_to_time_value("test", arg).unwrap(),
+                (value, fraction),
+                "{arg}"
+            );
+        }
+
+        for arg in [".", "+.", "-", "", "1.5.2", "1.5x", "1,5", "x"] {
+            assert!(
+                convert_arg_to_time_value("test", arg).is_err(),
+                "{arg} should be rejected"
+            );
+        }
     }
 
     #[test]
