@@ -1503,6 +1503,52 @@ fn find_time_matches_file_dated_near_i64_min() {
 }
 
 #[test]
+fn find_time_tests_accept_fractional_arguments() {
+    let temp_dir = Builder::new()
+        .prefix("find_time_fraction_")
+        .tempdir()
+        .unwrap();
+    let now = time::SystemTime::now()
+        .duration_since(time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // Ages in minutes: 35h, 37h and 61h.
+    for (name, minutes) in [("h35", 35 * 60), ("h37", 37 * 60), ("h61", 61 * 60)] {
+        let file_path = temp_dir.path().join(name);
+        File::create(&file_path).expect("create test file");
+        let secs = now - minutes * 60;
+        filetime::set_file_mtime(&file_path, filetime::FileTime::from_unix_time(secs, 0))
+            .expect("set test file mtime");
+    }
+
+    // 1.5 days is 36 hours and 2.5 days is 60 hours, so "-mtime 1.5" means an
+    // age of at least 36 hours but less than 60.
+    for (args, expected) in [
+        (["-mtime", "1.5"], vec!["h37"]),
+        (["-mtime", "-1.5"], vec!["h35"]),
+        (["-mtime", "+1.5"], vec!["h61"]),
+        (["-mtime", "+.5"], vec!["h37", "h61"]),
+        (["-mtime", "1."], vec!["h35", "h37"]),
+    ] {
+        let result = ucmd()
+            .arg(temp_dir.path())
+            .args(&["-type", "f"])
+            .args(&args)
+            .args(&["-printf", "%f\n"])
+            .succeeds();
+        let mut names: Vec<_> = result.stdout_str().lines().collect();
+        names.sort_unstable();
+        assert_eq!(names, expected, "{args:?}");
+    }
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mtime", "1.5.2"])
+        .fails()
+        .stderr_contains("Expected a decimal number");
+}
+
+#[test]
 #[cfg(unix)] // TZ only reliably selects the local time zone on unix
 fn find_newermt_uses_local_time() {
     let temp_dir = Builder::new().prefix("find_newermt_").tempdir().unwrap();
