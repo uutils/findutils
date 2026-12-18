@@ -453,30 +453,10 @@ fn root_ancestor(file_info: &WalkEntry) -> &Path {
 fn format_basename(file_info: &WalkEntry) -> Cow<'_, str> {
     #[cfg(unix)]
     if file_info.depth() == 0 {
-        use std::os::unix::ffi::OsStrExt;
-
-        let bytes = file_info.path().as_os_str().as_bytes();
-        if !bytes.is_empty() {
-            return String::from_utf8_lossy(basename_bytes(bytes));
-        }
+        return file_info.parent_and_name().1.to_string_lossy();
     }
 
     file_info.file_name().to_string_lossy()
-}
-
-/// The text after the last slash of a path, with one trailing slash kept if
-/// the path had any. A path of only slashes is the root, "/".
-#[cfg(unix)]
-fn basename_bytes(bytes: &[u8]) -> &[u8] {
-    let Some(last) = bytes.iter().rposition(|&b| b != b'/') else {
-        return b"/";
-    };
-    let start = bytes[..last]
-        .iter()
-        .rposition(|&b| b == b'/')
-        .map_or(0, |i| i + 1);
-    let end = (last + 2).min(bytes.len());
-    &bytes[start..end]
 }
 
 /// The %h directive: everything before the last element of the path.
@@ -973,7 +953,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn test_basename_bytes() {
+    fn test_format_basename() {
         for (path, expected) in [
             ("/", "/"),
             ("//", "/"),
@@ -989,11 +969,8 @@ mod tests {
             ("a//b//", "b/"),
             ("/a", "a"),
         ] {
-            assert_eq!(
-                basename_bytes(path.as_bytes()),
-                expected.as_bytes(),
-                "path {path:?}"
-            );
+            let entry = get_dir_entry_for(path, "");
+            assert_eq!(format_basename(&entry), expected, "path {path:?}");
         }
     }
 

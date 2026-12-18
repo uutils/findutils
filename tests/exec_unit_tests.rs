@@ -322,7 +322,7 @@ fn execdir_multi_in_current_directory() {
     let deps = FakeDependencies::new();
     let mut matcher_io = MatcherIO::new(&deps);
     assert!(matcher.matches(&current_dir_entry, &mut deps.new_matcher_io()));
-    matcher.finished_dir(Path::new(""), &mut matcher_io);
+    matcher.finished_dir(&mut matcher_io);
     matcher.finished(&mut matcher_io);
 
     let mut f = File::open(temp_dir.path().join("1.txt")).expect("Failed to open output file");
@@ -336,6 +336,50 @@ fn execdir_multi_in_current_directory() {
             env::current_dir().unwrap().to_string_lossy()
         ))
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn execdir_full_batch_keeps_the_directory_and_retries_the_file() {
+    let output = tempfile::tempdir().unwrap();
+    let executable = path_to_testing_commandline();
+    let mut args = vec![output.path().to_str().unwrap()];
+
+    // Reserve one file, then fill the remaining space using the same
+    // argument limit as the matcher, independent of the host's ARG_MAX.
+    let mut budget = argmax::Command::new(&executable);
+    budget.try_args(&args).unwrap();
+    budget.try_arg("./first").unwrap();
+    let padding = "x".repeat(8192);
+    for pad in [padding.as_str(), "x"] {
+        while budget.try_arg(pad).is_ok() {
+            args.push(pad);
+        }
+    }
+
+    let matcher = MultiExecMatcher::new(&executable, &args, true).unwrap();
+    let deps = FakeDependencies::new();
+    let mut io = deps.new_matcher_io();
+    let dir = "test_data/simple";
+    for name in ["first", "other"] {
+        assert!(matcher.matches(&get_dir_entry_for(dir, name), &mut io));
+        assert_eq!(io.exit_code(), 0);
+    }
+
+    // Even an empty batch cannot take this name. Only the two commands
+    // with a file argument should run.
+    let oversized = get_dir_entry_for(dir, "longer-than-the-remaining-space");
+    assert!(matcher.matches(&oversized, &mut io));
+    assert_eq!(io.exit_code(), 1);
+    matcher.finished_dir(&mut io);
+
+    let cwd = format!("cwd={}", env::current_dir().unwrap().join(dir).display());
+    for (file, arg) in [("1.txt", "./first"), ("2.txt", "./other")] {
+        let log = std::fs::read_to_string(output.path().join(file)).unwrap();
+        assert_eq!(log.lines().next(), Some(cwd.as_str()));
+        assert_eq!(log.lines().next_back(), Some(arg));
+    }
+    assert!(!output.path().join("3.txt").exists());
 }
 
 #[test]
@@ -356,7 +400,7 @@ fn multi_set_exit_code_if_executable_fails() {
     let deps = FakeDependencies::new();
     assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
     let mut matcher_io = deps.new_matcher_io();
-    matcher.finished_dir(Path::new("test_data/simple"), &mut matcher_io);
+    matcher.finished_dir(&mut matcher_io);
     assert_eq!(matcher_io.exit_code(), 1);
 
     let mut f = File::open(temp_dir.path().join("1.txt")).expect("Failed to open output file");
@@ -379,7 +423,7 @@ fn multi_set_exit_code_if_command_fails() {
     let deps = FakeDependencies::new();
     assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
     let mut matcher_io = deps.new_matcher_io();
-    matcher.finished_dir(Path::new("test_data/simple"), &mut matcher_io);
+    matcher.finished_dir(&mut matcher_io);
     assert_eq!(matcher_io.exit_code(), 1);
 }
 

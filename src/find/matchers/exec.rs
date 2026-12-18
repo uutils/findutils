@@ -4,6 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -27,6 +28,18 @@ fn parse_arg(s: &str) -> Arg {
     } else {
         Arg::FileArg(parts.iter().map(OsString::from).collect())
     }
+}
+
+/// Working directory and replacement for {} in either form of -exec[dir].
+fn command_path(entry: &WalkEntry, in_parent: bool) -> (Option<&Path>, Cow<'_, Path>) {
+    if !in_parent {
+        return (None, Cow::Borrowed(entry.path()));
+    }
+
+    let (parent, name) = entry.parent_and_name();
+    // A bare file name has an empty parent. Leave the command in the current directory.
+    let dir = (!parent.as_os_str().is_empty()).then_some(parent);
+    (dir, Cow::Owned(Path::new(".").join(name)))
 }
 
 /// Report that `executable` could not be run, in the same form as GNU find.
@@ -113,15 +126,7 @@ impl SingleExecMatcher {
 
 impl Matcher for SingleExecMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        let path_to_file = if self.exec_in_parent_dir {
-            if let Some(f) = file_info.path().file_name() {
-                Path::new(".").join(f)
-            } else {
-                Path::new(".").join(file_info.path())
-            }
-        } else {
-            file_info.path().to_path_buf()
-        };
+        let (dir, path_to_file) = command_path(file_info, self.exec_in_parent_dir);
 
         let resolved_executable = match self.executable {
             Arg::LiteralArg(ref a) => a.clone(),
@@ -153,19 +158,8 @@ impl Matcher for SingleExecMatcher {
                 Arg::FileArg(ref parts) => command.arg(parts.join(path_to_file.as_os_str())),
             };
         }
-        if self.exec_in_parent_dir {
-            match file_info.path().parent() {
-                None => {
-                    // Root paths like "/" have no parent.  Run them from the root to match GNU find.
-                    command.current_dir(file_info.path());
-                }
-                Some(parent) if parent == Path::new("") => {
-                    // Paths like "foo" have a parent of "".  Avoid chdir("").
-                }
-                Some(parent) => {
-                    command.current_dir(parent);
-                }
-            }
+        if let Some(dir) = dir {
+            command.current_dir(dir);
         }
         match command.status() {
             Ok(status) => status.success(),
@@ -205,10 +199,19 @@ impl MultiExecMatcher {
         })
     }
 
-    fn new_command(&self) -> argmax::Command {
+    fn new_command(&self, dir: Option<&Path>, first: &OsStr) -> std::io::Result<argmax::Command> {
         let mut command = argmax::Command::new(&self.executable);
-        command.try_args(&self.args).unwrap();
-        command
+        command.try_args(&self.args)?.try_arg(first)?;
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        Ok(command)
+    }
+
+    fn flush(&self, matcher_io: &mut MatcherIO) {
+        if let Some(mut command) = self.command.borrow_mut().take() {
+            self.run_command(&mut command, matcher_io);
+        }
     }
 
     fn run_command(&self, command: &mut argmax::Command, matcher_io: &mut MatcherIO) {
@@ -228,70 +231,42 @@ impl MultiExecMatcher {
 
 impl Matcher for MultiExecMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        let path_to_file = if self.exec_in_parent_dir {
-            if let Some(f) = file_info.path().file_name() {
-                Path::new(".").join(f)
-            } else {
-                Path::new(".").join(file_info.path())
-            }
-        } else {
-            file_info.path().to_path_buf()
-        };
-        let mut command = self.command.borrow_mut();
-        let command = command.get_or_insert_with(|| self.new_command());
-
-        // Build command, or dispatch it before when it is long enough.
-        if command.try_arg(&path_to_file).is_err() {
-            if self.exec_in_parent_dir {
-                match file_info.path().parent() {
-                    None => {
-                        // Root paths like "/" have no parent.  Run them from the root to match GNU find.
-                        command.current_dir(file_info.path());
-                    }
-                    Some(parent) if parent == Path::new("") => {
-                        // Paths like "foo" have a parent of "".  Avoid chdir("").
-                    }
-                    Some(parent) => {
-                        command.current_dir(parent);
-                    }
-                }
+        let (dir, path_to_file) = command_path(file_info, self.exec_in_parent_dir);
+        let mut pending = self.command.borrow_mut();
+        if let Some(command) = pending.as_mut() {
+            if command.try_arg(path_to_file.as_os_str()).is_ok() {
+                return true;
             }
             self.run_command(command, matcher_io);
+        }
 
-            // Reset command status.
-            *command = self.new_command();
-            if let Err(e) = command.try_arg(&path_to_file) {
-                writeln!(
+        // Only queue a batch once it has a file. Otherwise finishing the
+        // directory would run the command with just its fixed arguments.
+        *pending = match self.new_command(dir, path_to_file.as_os_str()) {
+            Ok(command) => Some(command),
+            Err(e) => {
+                let _ = writeln!(
                     &mut stderr(),
                     "Cannot fit a single argument {}: {}",
                     path_to_file.to_string_lossy(),
                     e
-                )
-                .unwrap();
+                );
                 matcher_io.set_exit_code(1);
+                None
             }
-        }
+        };
         true
     }
 
-    fn finished_dir(&self, dir: &Path, matcher_io: &mut MatcherIO) {
-        // Dispatch command for -execdir.
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
         if self.exec_in_parent_dir {
-            let mut command = self.command.borrow_mut();
-            if let Some(mut command) = command.take() {
-                command.current_dir(Path::new(".").join(dir));
-                self.run_command(&mut command, matcher_io);
-            }
+            self.flush(matcher_io);
         }
     }
 
     fn finished(&self, matcher_io: &mut MatcherIO) {
-        // Dispatch command for -exec.
         if !self.exec_in_parent_dir {
-            let mut command = self.command.borrow_mut();
-            if let Some(mut command) = command.take() {
-                self.run_command(&mut command, matcher_io);
-            }
+            self.flush(matcher_io);
         }
     }
 
@@ -306,8 +281,17 @@ impl Matcher for MultiExecMatcher {
 /// Only the pure helpers are tested here: everything else needs to call out to
 /// an external executable, see `tests/exec_unit_tests.rs` instead.
 mod tests {
-    use super::check_path_entries;
+    use super::{check_path_entries, command_path};
+    use crate::find::matchers::tests::get_dir_entry_for;
     use std::ffi::OsStr;
+
+    #[test]
+    fn bare_starting_point_keeps_one_trailing_slash() {
+        let entry = get_dir_entry_for("test_data///", "");
+        let (dir, arg) = command_path(&entry, true);
+        assert_eq!(dir, None);
+        assert_eq!(arg.as_os_str(), OsStr::new("./test_data/"));
+    }
 
     fn error_for(path: &str) -> String {
         check_path_entries(OsStr::new(path), "-okdir")

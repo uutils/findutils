@@ -10,7 +10,6 @@
 //! when parsing command-line options (e.g. "-foo -o -bar -baz" is equivalent
 //! to "-foo -o ( -bar -baz )", not "( -foo -o -bar ) -baz").
 use std::error::Error;
-use std::path::Path;
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -59,9 +58,9 @@ impl Matcher for AndMatcher {
             .any(super::Matcher::has_side_effects)
     }
 
-    fn finished_dir(&self, dir: &Path, matcher_io: &mut MatcherIO) {
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
         for m in &self.submatchers {
-            m.finished_dir(dir, matcher_io);
+            m.finished_dir(matcher_io);
         }
     }
 
@@ -135,9 +134,9 @@ impl Matcher for OrMatcher {
             .any(super::Matcher::has_side_effects)
     }
 
-    fn finished_dir(&self, dir: &Path, matcher_io: &mut MatcherIO) {
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
         for m in &self.submatchers {
-            m.finished_dir(dir, matcher_io);
+            m.finished_dir(matcher_io);
         }
     }
 
@@ -227,9 +226,9 @@ impl Matcher for ListMatcher {
             .any(super::Matcher::has_side_effects)
     }
 
-    fn finished_dir(&self, dir: &Path, matcher_io: &mut MatcherIO) {
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
         for m in &self.submatchers {
-            m.finished_dir(dir, matcher_io);
+            m.finished_dir(matcher_io);
         }
     }
 
@@ -345,8 +344,8 @@ impl Matcher for NotMatcher {
         self.submatcher.has_side_effects()
     }
 
-    fn finished_dir(&self, dir: &Path, matcher_io: &mut MatcherIO) {
-        self.submatcher.finished_dir(dir, matcher_io);
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
+        self.submatcher.finished_dir(matcher_io);
     }
 
     fn finished(&self, matcher_io: &mut MatcherIO) {

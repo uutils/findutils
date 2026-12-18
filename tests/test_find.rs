@@ -546,6 +546,56 @@ fn files0_file_with_ok_is_allowed() {
         .stderr_contains("< echo ... ./test_data/simple > ?");
 }
 
+#[test]
+#[cfg(unix)]
+fn execdir_starting_points() {
+    let command = common::test_helpers::path_to_testing_commandline();
+    let data = fs::canonicalize("test_data").unwrap();
+    let simple = data.join("simple");
+    for (path, directory, argument) in [
+        ("/", Path::new("/"), "/"),
+        ("///", Path::new("/"), "/"),
+        ("test_data/simple///", &data, "./simple/"),
+        ("test_data/simple/.", &simple, "./."),
+        ("test_data/simple/..", &simple, "./.."),
+    ] {
+        for end in ["+", ";"] {
+            ucmd()
+                .args(&[path, "-maxdepth", "0", "-execdir", &command, "-", "{}", end])
+                .succeeds()
+                .no_stderr()
+                .stdout_is(format!("cwd={}\nargs=\n{argument}\n", directory.display()));
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn execdir_batches_starting_point_separately_from_children() {
+    for (order, expected) in [
+        (&[][..], "./.\n./abbbc ./subdir\n"),
+        (&["-depth"][..], "./abbbc ./subdir\n./.\n"),
+    ] {
+        ucmd()
+            .args(&["test_data/simple/.", "-maxdepth", "1", "-sorted"])
+            .args(order)
+            .args(&["-execdir", "echo", "{}", "+"])
+            .succeeds()
+            .no_stderr()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn execdir_root_failure_survives_quit() {
+    ucmd()
+        .args(&["/", "-maxdepth", "0"])
+        .args(&["-execdir", "false", "{}", "+", "-quit"])
+        .fails_with_code(1)
+        .no_output();
+}
+
 /// -execdir/-okdir chdir into the directory being scanned, so a relative $PATH
 /// entry would resolve there; GNU find refuses to run at all.
 #[cfg(unix)]
