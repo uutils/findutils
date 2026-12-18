@@ -278,10 +278,24 @@ fn signed_age_secs(age: Duration, is_negative: bool) -> i64 {
     }
 }
 
+/// Moves `start_time` back by `fraction` of a day.
+///
+/// `-mtime 1.5` matches the same files as `-mtime 1` would if the search had
+/// started half a day earlier, so a fractional argument becomes a shifted start
+/// time plus the usual whole-unit comparison.
+fn shift_back(start_time: SystemTime, fraction: f64) -> SystemTime {
+    if fraction == 0.0 {
+        return start_time;
+    }
+    let shift = Duration::from_secs_f64(fraction * SECONDS_PER_DAY as f64);
+    start_time.checked_sub(shift).unwrap_or(start_time)
+}
+
 /// This matcher checks whether a file's accessed|creation|modification time is
 /// {less than | exactly | more than} N days old.
 pub struct FileTimeMatcher {
     days: ComparableValue,
+    fraction: f64,
     file_time_type: FileTimeType,
     today_start: bool,
 }
@@ -314,6 +328,7 @@ impl FileTimeMatcher {
         file_info: &WalkEntry,
         start_time: SystemTime,
     ) -> Result<bool, Box<dyn Error>> {
+        let start_time = shift_back(start_time, self.fraction);
         let this_time = self.file_time_type.get_file_time(file_info.metadata()?)?;
         let mut is_negative = false;
         // durations can't be negative. So duration_since returns a duration
@@ -347,9 +362,16 @@ impl FileTimeMatcher {
     pub fn new(file_time_type: FileTimeType, days: ComparableValue, today_start: bool) -> Self {
         Self {
             days,
+            fraction: 0.0,
             file_time_type,
             today_start,
         }
+    }
+
+    /// Adds the fractional part of the argument, e.g. 0.5 for `-mtime 1.5`.
+    pub fn with_fraction(mut self, fraction: f64) -> Self {
+        self.fraction = fraction;
+        self
     }
 }
 
