@@ -13,7 +13,7 @@ use std::{
     process::Stdio,
 };
 
-use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
+use clap::{error::ErrorKind, Arg, ArgAction};
 use uucore::error::strip_errno;
 use uucore::quoting_style::locale_aware_shell_escape;
 
@@ -1300,10 +1300,10 @@ fn attach_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String> {
 
 fn xargs_command() -> clap::Command {
     clap::Command::new("xargs")
-        .version(crate_version!())
+        .version(crate::VERSION)
         .args_override_self(true)
         .infer_long_args(true)
-        .about("Run commands using arguments derived from standard input")
+        .about("Run commands using arguments derived from standard input (part of uutils)")
         .arg(
             Arg::new(options::COMMAND)
                 .help("The command to run")
