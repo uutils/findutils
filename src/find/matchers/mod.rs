@@ -414,6 +414,26 @@ fn convert_arg_to_comparable_value(
     )))
 }
 
+/// Converts the argument of a time option (`-amin`, `-atime`, `-used`, ...).
+///
+/// A NaN gets GNU find's own message, which names the argument without its
+/// sign. The NaN is recognised behind at most two signs, the same as a number
+/// in `convert_arg_to_comparable_value`: the first sign picks the comparison
+/// and the value may carry one more. With three or more signs, as in `---nan`,
+/// the argument is not a NaN but an invalid argument like `---1`.
+fn convert_time_arg(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    let unsigned = value_as_string.trim_start_matches(['+', '-']);
+    if value_as_string.len() - unsigned.len() <= 2 && unsigned.eq_ignore_ascii_case("nan") {
+        return Err(From::from(format!(
+            "invalid not-a-number argument: `{unsigned}'"
+        )));
+    }
+    convert_arg_to_comparable_value(option_name, value_as_string)
+}
+
 fn convert_arg_to_comparable_value_and_suffix(
     option_name: &str,
     value_as_string: &str,
@@ -1052,7 +1072,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(FileTimeMatcher::new(file_time_type, days, config.today_start).into_box())
             }
@@ -1060,7 +1080,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let minutes = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let minutes = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(
                     FileAgeRangeMatcher::new(file_time_type, minutes, config.today_start)
@@ -1071,7 +1091,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(UsedMatcher::new(days).into_box())
             }
@@ -2404,6 +2424,39 @@ mod tests {
             convert_arg_to_comparable_value("test", "++10").unwrap(),
             ComparableValue::MoreThan(10),
         );
+    }
+
+    #[test]
+    fn convert_time_arg_test() {
+        for (arg, shown) in [
+            ("nan", "nan"),
+            ("NaN", "NaN"),
+            ("-nan", "nan"),
+            ("+NAN", "NAN"),
+            // Two signs: one for the comparison, one on the value.
+            ("--nan", "nan"),
+            ("+-NaN", "NaN"),
+        ] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("invalid not-a-number argument: `{shown}'"),
+                "{arg}"
+            );
+        }
+        // Three signs is too many, like `---1`: a plain invalid argument.
+        for arg in ["---nan", "+--nan", "nana", "na", "inf"] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert!(!e.to_string().contains("not-a-number"), "{arg}: {e}");
+        }
+        assert!(matches!(
+            convert_time_arg("-mtime", "+-3"),
+            Ok(ComparableValue::MoreThan(3))
+        ));
+        assert!(matches!(
+            convert_time_arg("-mtime", "1"),
+            Ok(ComparableValue::EqualTo(1))
+        ));
     }
 
     #[test]
