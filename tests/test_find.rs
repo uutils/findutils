@@ -220,6 +220,22 @@ fn non_numeric_argument_is_reported() {
 }
 
 #[test]
+fn nan_time_argument_is_reported() {
+    // GNU find has its own message for a NaN, and does not repeat the sign.
+    for option in [
+        "-amin", "-cmin", "-mmin", "-atime", "-ctime", "-mtime", "-used",
+    ] {
+        for (arg, shown) in [("nan", "nan"), ("-NaN", "NaN"), ("--nan", "nan")] {
+            ucmd()
+                .args(&["./test_data/simple", option, arg])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_contains(format!("invalid not-a-number argument: `{shown}'"));
+        }
+    }
+}
+
+#[test]
 fn depth_rejects_signed_value() {
     // A signed depth like "+1" is rejected, matching GNU find.
     for opt in ["-maxdepth", "-mindepth"] {
