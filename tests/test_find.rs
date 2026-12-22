@@ -1598,6 +1598,35 @@ fn find_newermt_uses_local_time() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_newermt_compares_nanoseconds() {
+    let ts = TestScenario::new("find");
+    let at = &ts.fixtures;
+    at.touch("log");
+    filetime::set_file_mtime(
+        at.plus("log"),
+        filetime::FileTime::from_unix_time(1_700_000_000, 123_456_789),
+    )
+    .unwrap();
+    // Not newer than its own timestamp, nor than one 100 us later.
+    ts.cmd(env!("CARGO_BIN_EXE_find"))
+        .args(&[
+            "log",
+            "-newermt",
+            "@1700000000.123456789",
+            "-o",
+            "-newermt",
+            "@1700000000.123556789",
+        ])
+        .succeeds()
+        .no_output();
+    ts.cmd(env!("CARGO_BIN_EXE_find"))
+        .args(&["log", "-newermt", "@1700000000.123456788"])
+        .succeeds()
+        .stdout_only("log\n");
+}
+
+#[test]
 fn find_printf_octal_escapes_write_raw_bytes() {
     use std::fmt::Write as _;
 
