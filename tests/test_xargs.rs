@@ -338,6 +338,31 @@ fn xargs_conflicting_options_warning_names_options() {
 }
 
 #[test]
+fn xargs_each_max_args_value_is_checked_against_replace() {
+    // -n4 already overrode -I, so the later -n1 applies.
+    ucmd()
+        .args(&["-I", "%%", "-n4", "-n1", "echo", "<%%>"])
+        .pipe_in("u v\n")
+        .succeeds()
+        .stdout_is("<%%> u\n<%%> v\n")
+        .stderr_is(
+            "xargs: warning: options --replace and --max-args/-n are mutually \
+             exclusive, ignoring previous --replace value\n",
+        );
+
+    // -I overrides -n4, and the later -n1 is silently ignored.
+    ucmd()
+        .args(&["-n4", "-I", "%%", "-n1", "echo", "<%%>"])
+        .pipe_in("u v\n")
+        .succeeds()
+        .stdout_is("<u v>\n")
+        .stderr_is(
+            "xargs: warning: options --max-args and --replace/-I/-i are mutually \
+             exclusive, ignoring previous --max-args value\n",
+        );
+}
+
+#[test]
 fn xargs_max_chars() {
     for arg in ["-s11", "--max-chars=11"] {
         ucmd()
