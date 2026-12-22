@@ -1452,16 +1452,20 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
     }
     given.sort_by_key(|&(index, _, _)| index);
 
+    // The -n values, in the same order as the -n occurrences in `given`.
+    let mut max_args_values = matches
+        .get_many::<usize>(options::MAX_ARGS)
+        .into_iter()
+        .flatten();
+
     let mut winner: Option<BatchOption> = None;
     for (_, option, spelling) in given {
+        let is_single_arg = option == BatchOption::MaxArgs && max_args_values.next() == Some(&1);
         match winner {
             Some(previous) if previous != option => {
                 // -n1 after -I changes nothing, as -I already takes one
                 // argument at a time.
-                if previous == BatchOption::Replace
-                    && option == BatchOption::MaxArgs
-                    && options.max_args == Some(1)
-                {
+                if previous == BatchOption::Replace && is_single_arg {
                     continue;
                 }
                 let previous = previous.long_name();
@@ -1656,6 +1660,8 @@ fn xargs_command() -> clap::Command {
                     "Set the max number of arguments read from stdin to be passed \
                     to each command invocation (mutually exclusive with -L and -I/-i)",
                 )
+                // Keep every occurrence: each one can override an earlier -I.
+                .action(ArgAction::Append)
                 .value_parser(validate_positive_usize),
         )
         .arg(
@@ -1804,7 +1810,10 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
             .map(std::borrow::ToOwned::to_owned),
         delimiter: matches.get_one::<u8>(options::DELIMITER).copied(),
         exit_if_pass_char_limit: matches.get_flag(options::EXIT),
-        max_args: matches.get_one::<usize>(options::MAX_ARGS).copied(),
+        max_args: matches
+            .get_many::<usize>(options::MAX_ARGS)
+            .and_then(|mut values| values.next_back())
+            .copied(),
         max_chars: matches.get_one::<usize>(options::MAX_CHARS).copied(),
         max_lines: last_given(&matches, &[options::MAX_LINES, options::MAX_LINES_L])
             .and_then(|option| matches.get_one::<usize>(option).copied()),
