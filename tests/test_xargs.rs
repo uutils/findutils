@@ -226,6 +226,26 @@ fn xargs_max_args_lines_conflict() {
 }
 
 #[test]
+fn xargs_max_lines_long_option_is_the_long_form_of_l() {
+    // The value is optional and must be attached, so `echo` is the command.
+    ucmd()
+        .args(&["--max-lines", "echo", "-"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_only("- u v\n- w\n");
+
+    ucmd()
+        .args(&["-n3", "--max-lines=1"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_is("u v\nw\n")
+        .stderr_is(
+            "xargs: warning: options --max-args and --max-lines/-l are mutually \
+             exclusive, ignoring previous --max-args value\n",
+        );
+}
+
+#[test]
 fn xargs_conflicting_options_warning_names_options() {
     ucmd()
         .args(&["-L3", "-n1"])
