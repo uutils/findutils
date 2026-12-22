@@ -636,9 +636,12 @@ fn files0_no_file() {
     {
         ucmd()
             .args(&["-files0-from", "xyz.nonexistentFile"])
-            .fails()
-            .stderr_contains("No such file or directory")
-            .no_stdout();
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(
+                "find: cannot open 'xyz.nonexistentFile' for reading: \
+                 No such file or directory\n",
+            );
     }
     #[cfg(windows)]
     {
@@ -648,6 +651,25 @@ fn files0_no_file() {
             .stderr_contains("The system cannot find the file specified.")
             .no_stdout();
     }
+}
+
+/// A directory can be opened but not read, so the error only shows up once the
+/// starting points are being read.
+#[test]
+#[cfg(unix)]
+fn files0_read_error_names_the_file() {
+    ucmd()
+        .args(&["-files0-from", "./test_data"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: './test_data': read error: Is a directory\n");
+
+    ucmd()
+        .args(&["-files0-from", "-"])
+        .set_stdin(File::open("./test_data").expect("opened directory"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: '(standard input)': read error: Is a directory\n");
 }
 
 #[test]

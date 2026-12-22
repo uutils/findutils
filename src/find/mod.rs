@@ -17,6 +17,7 @@ use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
+use uucore::error::strip_errno;
 use walkdir::WalkDir;
 
 pub struct Config {
@@ -197,7 +198,7 @@ impl Files0Paths {
             )
         } else {
             let file = std::fs::File::open(name)
-                .map_err(|e| format!("cannot open '{}' for reading: {}", name, e))?;
+                .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
             (Box::new(BufReader::new(file)), name.to_string())
         };
         Ok(Self {
@@ -216,7 +217,14 @@ impl Iterator for Files0Paths {
         loop {
             let mut buffer = Vec::new();
             match self.reader.read_until(0, &mut buffer) {
-                Err(e) => return Some(Err(e.into())),
+                Err(e) => {
+                    return Some(Err(format!(
+                        "'{}': read error: {}",
+                        self.source,
+                        strip_errno(&e)
+                    )
+                    .into()));
+                }
                 Ok(0) => return None,
                 Ok(_) => self.position += 1,
             }
@@ -416,7 +424,7 @@ fn process_dir(
                     && err.depth().is_some_and(|depth| depth > 0) => {}
             Err(err) => {
                 ret = 1;
-                let message = uucore::error::strip_errno(&io::Error::from(&err));
+                let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
                     Some(path) => writeln!(
                         &mut stderr(),
