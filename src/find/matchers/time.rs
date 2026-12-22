@@ -173,12 +173,12 @@ impl Matcher for NewerOptionMatcher {
 /// This matcher checks whether files's accessed|creation|modification time is
 /// newer than the given times.
 pub struct NewerTimeMatcher {
-    time: i64,
+    time: i128,
     newer_time_type: NewerOptionType,
 }
 
 impl NewerTimeMatcher {
-    pub fn new(newer_time_type: NewerOptionType, time: i64) -> Self {
+    pub fn new(newer_time_type: NewerOptionType, time: i128) -> Self {
         Self {
             time,
             newer_time_type,
@@ -187,13 +187,18 @@ impl NewerTimeMatcher {
 
     fn matches_impl(&self, file_info: &WalkEntry) -> Result<bool, Box<dyn Error>> {
         let this_time = self.newer_time_type.get_file_time(file_info.metadata()?)?;
-        // `self.time` is in milliseconds and negative before 1970
-        let offset = Duration::from_millis(self.time.unsigned_abs());
-        let reference = if self.time >= 0 {
-            UNIX_EPOCH.checked_add(offset)
-        } else {
-            UNIX_EPOCH.checked_sub(offset)
-        };
+        // `self.time` is in nanoseconds and negative before 1970.
+        let nanos = self.time.unsigned_abs();
+        let offset = u64::try_from(nanos / 1_000_000_000)
+            .ok()
+            .map(|secs| Duration::new(secs, (nanos % 1_000_000_000) as u32));
+        let reference = offset.and_then(|offset| {
+            if self.time >= 0 {
+                UNIX_EPOCH.checked_add(offset)
+            } else {
+                UNIX_EPOCH.checked_sub(offset)
+            }
+        });
         // Strictly newer, like GNU find. A reference outside what the platform
         // can store (e.g. before 1601 on Windows) is older or newer than any file.
         Ok(reference.map_or(self.time < 0, |reference| this_time > reference))
@@ -837,7 +842,7 @@ mod tests {
             .now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
-            .as_millis()
+            .as_nanos()
             .try_into()
             .unwrap();
 
@@ -916,26 +921,27 @@ mod tests {
         let path = temp_dir.path().join("foo");
         let file = File::create(&path).expect("create temp file");
         let deps = FakeDependencies::new();
-        let newer = |file_time: SystemTime, millis: i64| {
+        let newer = |file_time: SystemTime, nanos: i128| {
             file.set_modified(file_time).unwrap();
             let file_info = get_dir_entry_for(&temp_dir.path().to_string_lossy(), "foo");
-            NewerTimeMatcher::new(NewerOptionType::Modified, millis)
+            NewerTimeMatcher::new(NewerOptionType::Modified, nanos)
                 .matches(&file_info, &mut deps.new_matcher_io())
         };
 
-        // A file with the reference time itself is not newer.
-        let t = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        assert!(!newer(t, 1_000_000_000_000));
-        assert!(newer(t, 999_999_999_999));
+        // A file with the reference time itself is not newer, down to sub-millisecond
+        // precision (100 ns granularity on Windows).
+        let t = UNIX_EPOCH + Duration::new(1_000_000_000, 123_456_700);
+        assert!(!newer(t, 1_000_000_000_123_456_700));
+        assert!(newer(t, 1_000_000_000_123_456_600));
 
-        // Times before 1970 keep their sign.
-        let t = UNIX_EPOCH - Duration::from_secs(300_000_000);
-        assert!(!newer(t, -200_000_000_000));
-        assert!(newer(t, -400_000_000_000));
+        // Times before 1970 keep their sign and sub-millisecond offset.
+        let t = UNIX_EPOCH - Duration::new(300_000_000, 123_456_700);
+        assert!(!newer(t, -300_000_000_123_456_700));
+        assert!(newer(t, -300_000_000_123_456_800));
 
         // References far outside any file time don't panic.
-        assert!(newer(t, i64::MIN));
-        assert!(!newer(t, i64::MAX));
+        assert!(newer(t, i128::MIN));
+        assert!(!newer(t, i128::MAX));
     }
 
     #[test]
