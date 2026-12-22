@@ -18,6 +18,21 @@ You can also [build findutils from source](build.md).
 cargo install findutils
 ```
 
+## Manual pages
+
+The source tree includes section 1 pages for all four utilities.
+From the repository root, preview a page with `man ./docs/man/find.1`.
+
+To stage the pages for a package, install them under its manual directory.
+
+```sh
+mkdir -p stage/share/man/man1
+install -m 644 docs/man/*.1 stage/share/man/man1/
+```
+
+To read the staged pages, run `man -M "$PWD/stage/share/man" 1 find`.
+Use a separate prefix if your system already ships pages with these names.
+
 ## Linux
 
 ### Debian
