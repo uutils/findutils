@@ -2221,7 +2221,7 @@ fn find_output_file_error_names_it() {
         ucmd()
             .args(&args)
             .fails_with_code(1)
-            .stderr_contains("find: test_data/no_such_dir/out: ")
+            .stderr_contains("find: 'test_data/no_such_dir/out': ")
             .no_stdout();
     }
 }
