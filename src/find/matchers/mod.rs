@@ -477,8 +477,8 @@ fn convert_arg_to_comparable_integer(
     }
 }
 
-/// Parses a `-newerXt` date in `date -d` syntax, in local time, to Unix milliseconds.
-fn parse_date_str_to_timestamps(date_str: &str) -> Option<i64> {
+/// Parses a `-newerXt` date in `date -d` syntax, in local time, to Unix nanoseconds.
+fn parse_date_str_to_timestamps(date_str: &str) -> Option<i128> {
     // An empty string is the start of today, like GNU find.
     let date_str = if date_str.is_empty() {
         "00:00"
@@ -488,7 +488,7 @@ fn parse_date_str_to_timestamps(date_str: &str) -> Option<i64> {
     let zoned = parse_datetime::parse_datetime(date_str)
         .ok()?
         .into_zoned()?;
-    Some(zoned.timestamp().as_millisecond())
+    Some(zoned.timestamp().as_nanosecond())
 }
 
 /// This function implements the function of matching substrings of
@@ -2485,7 +2485,7 @@ mod tests {
                 .to_zoned_datetime(jiff::tz::TimeZone::system())
                 .unwrap()
                 .timestamp()
-                .as_millisecond()
+                .as_nanosecond()
         };
 
         assert_eq!(
@@ -2504,7 +2504,7 @@ mod tests {
             .to_zoned_datetime(jiff::tz::TimeZone::system())
             .unwrap()
             .timestamp()
-            .as_millisecond();
+            .as_nanosecond();
         assert_eq!(parse_date_str_to_timestamps(""), Some(expected));
 
         // A year of non-ASCII decimal digits must be rejected, not panic.
@@ -2525,14 +2525,19 @@ mod tests {
             Some(local(2025, 1, 1, 0, 0, 0))
         );
 
-        // Other `date -d` forms.
+        // Other `date -d` forms, including sub-millisecond fractional seconds.
         assert_eq!(
             parse_date_str_to_timestamps("@1735689600"),
-            Some(1_735_689_600_000)
+            Some(1_735_689_600_000_000_000)
         );
         assert_eq!(
+            parse_date_str_to_timestamps("@1700000000.123456789"),
+            Some(1_700_000_000_123_456_789)
+        );
+        assert_eq!(parse_date_str_to_timestamps("@-0.25"), Some(-250_000_000));
+        assert_eq!(
             parse_date_str_to_timestamps("2025-01-01 10:00 +0000"),
-            Some(1_735_725_600_000)
+            Some(1_735_725_600_000_000_000)
         );
         assert_eq!(
             parse_date_str_to_timestamps("1 Jan 2025"),
