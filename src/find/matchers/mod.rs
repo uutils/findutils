@@ -417,37 +417,44 @@ fn convert_arg_to_comparable_value(
 /// Parses the argument of `-atime`, `-ctime` and `-mtime`, which, unlike other
 /// numeric arguments, may have a fractional part (`1.5`, `.5` or `2.`).
 ///
-/// Returns the whole part as a `ComparableValue` and the fractional part
-/// separately, so the whole part is compared exactly as before.
+/// The part before the `.` is parsed by `convert_arg_to_comparable_value`, so
+/// it is compared exactly as before; the fractional part is returned separately.
 fn convert_arg_to_time_value(
     option_name: &str,
     value_as_string: &str,
 ) -> Result<(ComparableValue, f64), Box<dyn Error>> {
-    let re = Regex::new(r"^([-+]?)[-+]?(\d*)(?:\.(\d*))?$")?;
-    if let Some(groups) = re.captures(value_as_string) {
-        let whole = &groups[2];
-        let fraction = groups.get(3).map_or("", |m| m.as_str());
-        if !whole.is_empty() || !fraction.is_empty() {
-            let whole = if whole.is_empty() { "0" } else { whole };
-            let fraction = if fraction.is_empty() {
-                0.0
-            } else {
-                format!("0.{fraction}").parse::<f64>()?
-            };
-            if let Ok(val) = whole.parse::<u64>() {
-                let value = match &groups[1] {
-                    "+" => ComparableValue::MoreThan(val),
-                    "-" => ComparableValue::LessThan(val),
-                    _ => ComparableValue::EqualTo(val),
-                };
-                return Ok((value, fraction));
-            }
-        }
+    let error = || -> Box<dyn Error> {
+        From::from(format!(
+            "Expected a decimal number (with optional + or - prefix) argument \
+             to {option_name}, but got `{value_as_string}'"
+        ))
+    };
+
+    let (whole, fraction) = value_as_string
+        .split_once('.')
+        .unwrap_or((value_as_string, ""));
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(error());
     }
-    Err(From::from(format!(
-        "Expected a decimal number (with optional + or - prefix) argument \
-         to {option_name}, but got `{value_as_string}'"
-    )))
+
+    // `.5` and `-.5` have no digits before the `.`: read them as `0.5`, `-0.5`.
+    let (sign, digits) = whole.split_at(whole.len() - whole.trim_start_matches(['+', '-']).len());
+    if digits.is_empty() && fraction.is_empty() {
+        return Err(error());
+    }
+    let whole = if digits.is_empty() {
+        format!("{sign}0")
+    } else {
+        whole.to_string()
+    };
+
+    let value = convert_arg_to_comparable_value(option_name, &whole).map_err(|_| error())?;
+    let fraction = if fraction.is_empty() {
+        0.0
+    } else {
+        format!("0.{fraction}").parse::<f64>()?
+    };
+    Ok((value, fraction))
 }
 
 fn convert_arg_to_comparable_value_and_suffix(
