@@ -1,0 +1,37 @@
+[package]
+name = "findutils-fuzz"
+version = "0.0.0"
+description = "Differential fuzzers for findutils"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Prevent this from interfering with the parent package.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = true
+
+[dependencies]
+findutils = { path = ".." }
+libfuzzer-sys = "0.4.7"
+tempfile = "3"
+uufuzz = "0.13.0"
+
+[[bin]]
+name = "fuzz_find"
+path = "fuzz_targets/fuzz_find.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_xargs"
+path = "fuzz_targets/fuzz_xargs.rs"
+test = false
+doc = false
+bench = false
