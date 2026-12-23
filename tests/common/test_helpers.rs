@@ -69,6 +69,14 @@ impl Dependencies for FakeDependencies {
     }
 }
 
+#[cfg(unix)]
+pub fn create_script(path: &Path, contents: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 pub fn path_to_testing_commandline() -> String {
     // Cargo sets this for integration tests to wherever it put the binary, which no
     // longer has to be next to the test executable's `deps` directory.
