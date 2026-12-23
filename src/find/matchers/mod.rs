@@ -441,6 +441,22 @@ fn convert_arg_to_comparable_value_and_suffix(
     )))
 }
 
+/// Parses the argument of `-inum`, `-links`, `-uid` and `-gid`.
+///
+/// GNU find reads these like the number of `-size`, but without a suffix. The
+/// time options are more lenient: they also accept a second '-', as in "+-3".
+fn convert_arg_to_comparable_integer(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    match convert_arg_to_comparable_value_and_suffix(option_name, value_as_string) {
+        Ok((value, suffix)) if suffix.is_empty() => Ok(value),
+        _ => Err(From::from(format!(
+            "non-numeric argument to {option_name}: '{value_as_string}'"
+        ))),
+    }
+}
+
 /// Parses a `-newerXt` date in `date -d` syntax, in local time, to Unix milliseconds.
 fn parse_date_str_to_timestamps(date_str: &str) -> Option<i64> {
     // An empty string is the start of today, like GNU find.
@@ -1064,7 +1080,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(InodeMatcher::new(inum).into_box())
             }
@@ -1079,7 +1095,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(LinksMatcher::new(inum).into_box())
             }
@@ -1120,7 +1136,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let uid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let uid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(UserMatcher::from_comparable(uid).into_box())
             }
@@ -1151,7 +1167,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let gid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let gid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(GroupMatcher::from_comparable(gid).into_box())
             }

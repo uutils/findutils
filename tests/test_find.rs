@@ -165,6 +165,31 @@ fn size_rejects_non_numeric_prefix() {
 }
 
 #[test]
+#[cfg(unix)]
+fn non_numeric_argument_is_reported() {
+    for option in ["-inum", "-links", "-uid", "-gid"] {
+        for bad in ["12z", "", "+", "+-1", "--1", "+++1"] {
+            ucmd()
+                .args(&["./test_data/simple", option, bad])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_is(format!("find: non-numeric argument to {option}: '{bad}'\n"));
+        }
+        for good in ["1", "+1", "-1", "++1", "-+1"] {
+            ucmd()
+                .args(&["./test_data/simple", option, good])
+                .succeeds()
+                .no_stderr();
+        }
+    }
+    // The time options do accept a second '-'.
+    ucmd()
+        .args(&["./test_data/simple", "-mtime", "+-3"])
+        .succeeds()
+        .no_stderr();
+}
+
+#[test]
 fn depth_rejects_signed_value() {
     // A signed depth like "+1" is rejected, matching GNU find.
     for opt in ["-maxdepth", "-mindepth"] {
