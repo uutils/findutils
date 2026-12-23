@@ -412,17 +412,11 @@ fn process_dir(
     matcher: &dyn matchers::Matcher,
     quit: &mut bool,
 ) -> i32 {
-    // No depth can be both >= min_depth and <= max_depth when min_depth exceeds
-    // max_depth, so nothing matches — the same as GNU find. `WalkDir` would
-    // otherwise still yield the max-depth entries, so short-circuit here.
-    if config.min_depth > config.max_depth {
-        return 0;
-    }
-
+    // min_depth is applied in the loop below: WalkDir clamps it to max_depth,
+    // and does not apply it to broken symlinks, which it returns as errors.
     let mut walkdir = WalkDir::new(dir)
         .contents_first(config.depth_first)
         .max_depth(config.max_depth)
-        .min_depth(config.min_depth)
         .same_file_system(config.same_file_system)
         .follow_links(config.follow == Follow::Always)
         .follow_root_links(config.follow != Follow::Never);
@@ -468,6 +462,7 @@ fn process_dir(
                 }
                 .unwrap();
             }
+            Ok(entry) if entry.depth() < config.min_depth => {}
             // Nothing to prune here: same_file_system already keeps WalkDir from
             // descending, so skip_current_dir would skip the rest of the parent.
             Ok(entry)
@@ -970,8 +965,9 @@ mod tests {
 
     #[test]
     fn find_mindepth_greater_than_maxdepth() {
-        // -mindepth greater than -maxdepth can never be satisfied, so find
-        // outputs nothing, matching GNU find (issue #778).
+        // -mindepth greater than -maxdepth can never be satisfied, so for
+        // accessible starting points find outputs nothing and succeeds,
+        // matching GNU find.
         let deps = FakeDependencies::new();
 
         let rc = find_main(

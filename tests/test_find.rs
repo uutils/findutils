@@ -249,12 +249,137 @@ fn depth_rejects_signed_value() {
 
 #[test]
 fn mindepth_exceeds_maxdepth_outputs_nothing() {
-    // When -mindepth is greater than -maxdepth no entry can match, so find
-    // prints nothing and exits successfully, matching GNU find.
+    // When -mindepth is greater than -maxdepth no entry can match, so for
+    // accessible starting points find prints nothing and exits successfully,
+    // matching GNU find.
     ucmd()
         .args(&["./test_data/simple", "-mindepth", "2", "-maxdepth", "1"])
         .succeeds()
         .no_stdout();
+}
+
+#[test]
+fn mindepth_exceeds_maxdepth_reports_missing_starting_point() {
+    for args in [
+        &["test_data/no_such_file", "-mindepth", "2", "-maxdepth", "1"][..],
+        &["test_data/no_such_file", "-mindepth", "1", "-maxdepth", "0"],
+        &[
+            "test_data/simple",
+            "test_data/no_such_file",
+            "-mindepth",
+            "2",
+            "-maxdepth",
+            "1",
+        ],
+    ] {
+        let result = ucmd().args(args).fails_with_code(1);
+        result
+            .no_stdout()
+            .stderr_contains(format!("{PROGRAM}: 'test_data/no_such_file': "));
+        #[cfg(unix)]
+        result.stderr_is(format!(
+            "{PROGRAM}: 'test_data/no_such_file': No such file or directory\n"
+        ));
+    }
+}
+
+#[cfg(unix)]
+struct UnreadableDirGuard {
+    temp_dir: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for UnreadableDirGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// Runs `f` with a temporary root containing `relative` chmod'd to `0o000`,
+/// restoring permissions before cleanup. Skips `f` when the current user
+/// (e.g. root) can still read mode-000 directories.
+#[cfg(unix)]
+fn with_unreadable_dir(prefix: &str, relative: &str, f: impl FnOnce(&Path)) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix(prefix).tempdir().unwrap();
+    let path = temp_dir.path().join(relative);
+    fs::create_dir_all(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let guard = UnreadableDirGuard { temp_dir, path };
+    if fs::read_dir(&guard.path).is_err() {
+        f(guard.temp_dir.path());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn mindepth_exceeds_maxdepth_reports_unreadable_directory() {
+    with_unreadable_dir("find_mindepth_", "parent/unreadable", |root| {
+        let expected_err = format!("{PROGRAM}: 'parent/unreadable': Permission denied\n");
+
+        // -maxdepth 0 does not descend into the starting point, so no read
+        // error is reported.
+        ucmd()
+            .current_dir(root)
+            .args(&["parent/unreadable", "-mindepth", "1", "-maxdepth", "0"])
+            .succeeds()
+            .no_stdout()
+            .no_stderr();
+
+        // -maxdepth 1 descends into the starting point and must report EACCES
+        // even though -mindepth 2 prevents any entry from matching.
+        ucmd()
+            .current_dir(root)
+            .args(&["parent/unreadable", "-mindepth", "2", "-maxdepth", "1"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(&expected_err);
+
+        // At -maxdepth 1, parent/unreadable is at depth 1 and is not descended
+        // into, so no error is reported.
+        ucmd()
+            .current_dir(root)
+            .args(&["parent", "-mindepth", "2", "-maxdepth", "1"])
+            .succeeds()
+            .no_stdout()
+            .no_stderr();
+
+        // At -maxdepth 2, parent/unreadable must be opened to reach depth 2.
+        ucmd()
+            .current_dir(root)
+            .args(&["parent", "-mindepth", "3", "-maxdepth", "2"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(&expected_err);
+    });
+}
+
+#[test]
+fn mindepth_skips_broken_symlink_when_following() {
+    let temp_dir = Builder::new()
+        .prefix("find_mindepth_link_")
+        .tempdir()
+        .unwrap();
+    let root = temp_dir.path();
+    create_symlink_following_fixture(root);
+
+    for args in [
+        &["-L", "broken-link", "-mindepth", "1"][..],
+        &["-H", "broken-link", "-mindepth", "1"],
+        &["-L", ".", "-mindepth", "2"],
+        &["-L", "broken-link", "-mindepth", "2", "-maxdepth", "1"],
+    ] {
+        ucmd()
+            .current_dir(root)
+            .args(args)
+            .succeeds()
+            .no_stdout()
+            .no_stderr();
+    }
 }
 
 #[test]
@@ -1203,34 +1328,27 @@ fn empty_files() {
 #[test]
 #[cfg(unix)]
 fn empty_reports_unreadable_directory() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp_dir = Builder::new().prefix("find_empty_").tempdir().unwrap();
-    let dir = temp_dir.path().join("unreadable");
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    // root can still read the directory
-    if fs::read_dir(&dir).is_err() {
-        let dir_path = dir.to_str().unwrap();
+    with_unreadable_dir("find_empty_", "unreadable", |root| {
         // Like GNU find, -empty is false for a directory it cannot read,
         // and the error is reported and makes find exit with status 1.
         ucmd()
-            .args(&[dir_path, "-maxdepth", "0", "-not", "-empty"])
+            .current_dir(root)
+            .args(&["unreadable", "-maxdepth", "0", "-not", "-empty"])
             .fails_with_code(1)
-            .stdout_is(format!("{dir_path}\n"))
-            .stderr_is(format!("{PROGRAM}: '{dir_path}': Permission denied\n"));
+            .stdout_is("unreadable\n")
+            .stderr_is(format!("{PROGRAM}: 'unreadable': Permission denied\n"));
         // Without -maxdepth 0, both -empty and the directory walk report
         // the error, so GNU find prints it twice.
         ucmd()
-            .args(&[dir_path, "-empty"])
+            .current_dir(root)
+            .args(&["unreadable", "-empty"])
             .fails_with_code(1)
             .no_stdout()
             .stderr_is(format!(
-                "{PROGRAM}: '{dir_path}': Permission denied\n\
-                 {PROGRAM}: '{dir_path}': Permission denied\n"
+                "{PROGRAM}: 'unreadable': Permission denied\n\
+                 {PROGRAM}: 'unreadable': Permission denied\n"
             ));
-    }
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    });
 }
 
 /// Creates the links under test_data/links that the -printf tests read.
