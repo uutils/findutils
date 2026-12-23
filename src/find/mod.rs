@@ -8,10 +8,11 @@ pub mod error;
 pub mod matchers;
 
 use error::ParseError;
-use matchers::{Follow, WalkEntry};
+use matchers::{Follow, WalkEntry, WalkError};
 use std::cell::RefCell;
 use std::env;
 use std::error::Error;
+use std::fs::Metadata;
 use std::io::IsTerminal;
 use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -20,7 +21,10 @@ use std::time::SystemTime;
 use walkdir::WalkDir;
 
 pub struct Config {
+    /// Whether to stay out of directories on other file systems (-xdev, -mount).
     same_file_system: bool,
+    /// Whether to ignore the mount points themselves as well (-mount).
+    skip_mount_points: bool,
     depth_first: bool,
     /// Whether -depth (or -d) was given, rather than implied by -delete.
     explicit_depth: bool,
@@ -53,6 +57,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             same_file_system: false,
+            skip_mount_points: false,
             depth_first: false,
             explicit_depth: false,
             uses_prune: false,
@@ -380,6 +385,18 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     })
 }
 
+/// The device an entry is on, or `None` if it is unknown.
+#[cfg(unix)]
+fn device(metadata: Result<&Metadata, WalkError>) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    metadata.ok().map(MetadataExt::dev)
+}
+
+#[cfg(not(unix))]
+fn device(_metadata: Result<&Metadata, WalkError>) -> Option<u64> {
+    None
+}
+
 fn process_dir(
     dir: &str,
     config: &Config,
@@ -404,6 +421,19 @@ fn process_dir(
     if config.sorted_output {
         walkdir = walkdir.sort_by(|a, b| a.file_name().cmp(b.file_name()));
     }
+
+    // Looked up here because -mindepth can hide the starting point's own entry.
+    let root_device = if config.skip_mount_points {
+        device(
+            config
+                .follow
+                .root_metadata(dir)
+                .as_ref()
+                .map_err(Clone::clone),
+        )
+    } else {
+        None
+    };
 
     let mut ret = 0;
 
@@ -436,6 +466,11 @@ fn process_dir(
                 }
                 .unwrap();
             }
+            // Nothing to prune here: same_file_system already keeps WalkDir from
+            // descending, so skip_current_dir would skip the rest of the parent.
+            Ok(entry)
+                if root_device.is_some()
+                    && device(entry.metadata()).is_some_and(|dev| Some(dev) != root_device) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 
@@ -567,7 +602,8 @@ Positional options:
  -maxdepth N              Descend at most N levels
  -mindepth N              Do not apply tests at levels less than N
  -d / -depth              Process directory contents before directory itself
- -mount / -xdev           Do not descend into other file systems
+ -mount                   Ignore other file systems, including their mount points
+ -xdev                    Do not descend into other file systems
  -noleaf                  Do not optimize by assuming 2+ hard links
  -ignore_readdir_race     Do not report files that vanish during the search
  -noignore_readdir_race   Report files that vanish during the search (default)
