@@ -980,7 +980,10 @@ fn build_matcher_tree(
                 // A pattern made up only of '/' (e.g. `-name /`) is left alone: `/`
                 // is a valid basename for the root entry, so warning would be a
                 // false alarm (GNU itself miscategorises this — bug #62227).
-                if args[i].contains('/') && args[i].chars().any(|c| c != '/') {
+                if config.warnings_enabled
+                    && args[i].contains('/')
+                    && args[i].chars().any(|c| c != '/')
+                {
                     writeln!(
                         &mut stderr(),
                         "find: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
