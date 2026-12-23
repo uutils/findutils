@@ -20,12 +20,16 @@ use std::{
 };
 
 use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
-use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
 use uucore::error::strip_errno;
 use uucore::quoting_style::locale_aware_shell_escape;
 
 #[cfg(unix)]
 use argmax::Command as ExecCommand;
+#[cfg(unix)]
+use signal_hook::{
+    consts::{SIGUSR1, SIGUSR2},
+    iterator::Signals,
+};
 #[cfg(not(unix))]
 use std::process::Command as ExecCommand;
 
@@ -519,7 +523,7 @@ impl CommandBuilderOptions {
 #[derive(Default)]
 struct RunningCommands {
     state: Mutex<RunningState>,
-    ended: Condvar,
+    changed: Condvar,
 }
 
 #[derive(Default)]
@@ -530,11 +534,54 @@ struct RunningState {
     waiting: usize,
     /// Grows each time a command ends or gives up.
     ended: u64,
+    /// Slots taken under `-P`.
+    slots: usize,
+    /// How many slots there are, changed by `SIGUSR1` and `SIGUSR2`.
+    max_slots: usize,
+}
+
+/// A slot under `-P`, freed when dropped.
+struct Slot<'a>(&'a RunningCommands);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().slots -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 impl RunningCommands {
     fn lock(&self) -> MutexGuard<'_, RunningState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&'a self, state: MutexGuard<'a, RunningState>) -> MutexGuard<'a, RunningState> {
+        self.changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until fewer than `max_slots` commands run, then takes a slot.
+    fn acquire_slot(&self) -> Slot<'_> {
+        let mut state = self.lock();
+        while state.slots >= state.max_slots {
+            state = self.wait(state);
+        }
+        state.slots += 1;
+        Slot(self)
+    }
+
+    /// `SIGUSR1` allows one more command at once, `SIGUSR2` one less but never
+    /// less than one. Commands already running are left alone.
+    #[cfg(unix)]
+    fn handle_signal(&self, signal: i32) {
+        let mut state = self.lock();
+        state.max_slots = if signal == SIGUSR1 {
+            state.max_slots.saturating_add(1)
+        } else {
+            state.max_slots.saturating_sub(1).max(1)
+        };
+        self.changed.notify_all();
     }
 
     fn status(&self, command: &mut ExecCommand) -> io::Result<ExitStatus> {
@@ -569,10 +616,7 @@ impl RunningCommands {
                 {
                     state.waiting += 1;
                     while state.ended == ended {
-                        state = self
-                            .ended
-                            .wait(state)
-                            .unwrap_or_else(PoisonError::into_inner);
+                        state = self.wait(state);
                     }
                     state.waiting -= 1;
                 }
@@ -581,7 +625,7 @@ impl RunningCommands {
         };
         state.active -= 1;
         state.ended += 1;
-        self.ended.notify_all();
+        self.changed.notify_all();
         result
     }
 }
@@ -1046,8 +1090,8 @@ struct InputProcessOptions {
     max_args: Option<usize>,
     max_lines: Option<usize>,
     no_run_if_empty: bool,
-    /// Maximum number of commands run at once; `0` means as many as possible.
-    max_procs: usize,
+    /// The `-P` value, if given; `0` means as many commands as possible.
+    max_procs: Option<usize>,
 }
 
 impl InputProcessOptions {
@@ -1056,7 +1100,7 @@ impl InputProcessOptions {
         max_args: Option<usize>,
         max_lines: Option<usize>,
         no_run_if_empty: bool,
-        max_procs: usize,
+        max_procs: Option<usize>,
     ) -> Self {
         Self {
             exit_if_pass_char_limit,
@@ -1198,13 +1242,10 @@ impl<'a> Iterator for CommandBatchIter<'a> {
 /// `stop` is set and commands that have not started yet are skipped, so no new
 /// command is launched, as in GNU xargs.
 fn run_parallel_batch(
-    batch: Result<CommandBuilder<'_>, XargsError>,
+    builder: CommandBuilder<'_>,
     stop: &AtomicBool,
     running: &RunningCommands,
 ) -> Result<CommandResult, XargsError> {
-    // An input error ends the batch iterator, so it doesn't need to stop the
-    // commands that were read before it.
-    let builder = batch?;
     if stop.load(Ordering::Relaxed) {
         return Ok(CommandResult::Success);
     }
@@ -1231,41 +1272,15 @@ fn process_input(
 ) -> Result<CommandResult, XargsError> {
     let batches = CommandBatchIter::new(builder_options, args, options)?;
 
-    match options.max_procs {
-        1 => {
-            let running = RunningCommands::default();
-            let mut result = CommandResult::Success;
-            for batch in batches {
-                result.combine(batch?.execute(&running)?);
-            }
-            Ok(result)
-        }
-        0 => process_input_unbounded(batches),
-        capacity => process_input_pooled(batches, capacity),
+    if let Some(max_procs) = options.max_procs {
+        return process_input_parallel(batches, max_procs);
     }
-}
-
-/// `-P N`: run up to `capacity` commands at once on a dedicated thread pool.
-/// Each worker blocks while its child runs, and `par_bridge` only pulls the
-/// next command when a worker is free, so input is read lazily.
-fn process_input_pooled(
-    batches: CommandBatchIter<'_>,
-    capacity: usize,
-) -> Result<CommandResult, XargsError> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(capacity)
-        .build()
-        .map_err(|e| format!("Failed to start {capacity} worker threads: {e}"))?;
-    let stop = AtomicBool::new(false);
     let running = RunningCommands::default();
-
-    pool.install(|| {
-        batches
-            .take_while(|_| !stop.load(Ordering::Relaxed))
-            .par_bridge()
-            .map(|batch| run_parallel_batch(batch, &stop, &running))
-            .reduce(|| Ok(CommandResult::Success), combine_results)
-    })
+    let mut result = CommandResult::Success;
+    for batch in batches {
+        result.combine(batch?.execute(&running)?);
+    }
+    Ok(result)
 }
 
 type Worker<'scope> = ScopedJoinHandle<'scope, Result<CommandResult, XargsError>>;
@@ -1294,21 +1309,59 @@ fn join_workers(
     }
 }
 
-/// `-P 0`: run as many commands at once as possible, one thread per command.
-/// When no more threads can be started, waits for a command to finish and
-/// tries again.
-fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResult, XargsError> {
+#[cfg(unix)]
+struct CloseOnDrop(signal_hook::iterator::Handle);
+
+#[cfg(unix)]
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// `-P`: runs up to `max_procs` commands at once, one thread per command. Input
+/// is only read once there is room for another command. When no more threads
+/// can be started, waits for a command to finish and tries again.
+fn process_input_parallel(
+    mut batches: CommandBatchIter<'_>,
+    max_procs: usize,
+) -> Result<CommandResult, XargsError> {
     let stop = AtomicBool::new(false);
     let running = RunningCommands::default();
+    running.lock().max_slots = match max_procs {
+        0 => usize::MAX,
+        limit => limit,
+    };
+    // From here on these signals no longer kill xargs.
+    #[cfg(unix)]
+    let mut signals = Signals::new([SIGUSR1, SIGUSR2])?;
+    #[cfg(unix)]
+    let signals_handle = signals.handle();
 
     std::thread::scope(|scope| {
+        // Ends the signal thread on every way out, a panic included, since the
+        // scope waits for it.
+        #[cfg(unix)]
+        let _close_signals = CloseOnDrop(signals_handle);
+        // Without a thread to spare the signals are merely ignored.
+        #[cfg(unix)]
+        let _ = std::thread::Builder::new().spawn_scoped(scope, || {
+            for signal in signals.forever() {
+                running.handle_signal(signal);
+            }
+        });
+
         let mut workers = VecDeque::new();
         let mut result = Ok(CommandResult::Success);
 
-        for batch in batches {
+        loop {
+            let slot = running.acquire_slot();
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            let Some(batch) = batches.next() else {
+                break;
+            };
             let builder = match batch {
                 Ok(builder) => builder,
                 Err(e) => {
@@ -1327,7 +1380,7 @@ fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResul
                 let spawned =
                     std::thread::Builder::new().spawn_scoped(scope, move || {
                         match next_job.recv() {
-                            Ok(builder) => run_parallel_batch(Ok(builder), stop, running),
+                            Ok((builder, _slot)) => run_parallel_batch(builder, stop, running),
                             Err(_) => Ok(CommandResult::Success),
                         }
                     });
@@ -1343,7 +1396,7 @@ fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResul
             match job {
                 Ok(job) => {
                     // The worker only stops receiving once it has the command.
-                    let _ = job.send(builder);
+                    let _ = job.send((builder, slot));
                 }
                 Err(e) => {
                     result = combine_results(
@@ -1693,8 +1746,7 @@ fn xargs_command() -> clap::Command {
                 .long(options::MAX_PROCS)
                 .allow_hyphen_values(true)
                 .help("Run up to this many commands in parallel (0: as many as possible)")
-                .value_parser(clap::value_parser!(usize))
-                .default_value("1"),
+                .value_parser(clap::value_parser!(usize)),
         )
         .arg(
             Arg::new(options::NO_RUN_IF_EMPTY)
@@ -1871,9 +1923,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         args = Box::new(EofArgumentReader::new(args, &eof_delimiter));
     }
 
-    let max_procs = *matches
-        .get_one::<usize>(options::MAX_PROCS)
-        .expect("-P has a default value");
+    let max_procs = matches.get_one::<usize>(options::MAX_PROCS).copied();
 
     let result = process_input(
         &builder_options,

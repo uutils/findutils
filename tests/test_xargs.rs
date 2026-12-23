@@ -1352,3 +1352,95 @@ fn xargs_eof_seekable_stdin() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "h1\nh2\nh3\n");
 }
+
+/// Runs `xargs` on five commands that each log their start and then wait for
+/// `gate` to go away, and hands the process and a way to count the commands
+/// started so far to `check`. Returns the exit status once the gate is open.
+#[cfg(unix)]
+fn with_gated_commands(
+    options: &[&str],
+    check: impl FnOnce(nix::unistd::Pid, &dyn Fn(usize)),
+) -> std::process::ExitStatus {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let items = dir.path().join("items");
+    std::fs::write(&items, "v w x y z").unwrap();
+    let gate = dir.path().join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_xargs"))
+        .current_dir(dir.path())
+        .arg("-a")
+        .arg(&items)
+        .args(options)
+        .args(["-n1", "sh", "-c"])
+        .arg("echo >> started; while [ -e gate ]; do sleep 0.02; done")
+        .spawn()
+        .unwrap();
+    let started = || std::fs::read(dir.path().join("started")).map_or(0, |log| log.len());
+    // Waits for `expected` commands, then makes sure that no other one follows.
+    let expect_started = |expected: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while started() < expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(started(), expected);
+    };
+    check(
+        nix::unistd::Pid::from_raw(child.id().try_into().unwrap()),
+        &expect_started,
+    );
+    std::fs::remove_file(gate).unwrap();
+    child.wait().unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_sigusr1_raises_max_procs() {
+    use nix::sys::signal::{kill, Signal};
+
+    let status = with_gated_commands(&["-P1"], |xargs, expect_started| {
+        expect_started(1);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(2);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(3);
+    });
+    assert!(status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_sigusr2_lowers_max_procs_down_to_one() {
+    use nix::sys::signal::{kill, Signal};
+
+    let status = with_gated_commands(&["-P2"], |xargs, expect_started| {
+        expect_started(2);
+        // The limit stops at one, so raising it twice leaves room for a third.
+        for _ in 0..3 {
+            kill(xargs, Signal::SIGUSR2).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(2);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(3);
+    });
+    assert!(status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_without_max_procs_is_killed_by_sigusr() {
+    use nix::sys::signal::{kill, Signal};
+    use std::os::unix::process::ExitStatusExt;
+
+    for signal in [Signal::SIGUSR1, Signal::SIGUSR2] {
+        let status = with_gated_commands(&[], |xargs, expect_started| {
+            expect_started(1);
+            kill(xargs, signal).unwrap();
+        });
+        assert_eq!(status.signal(), Some(signal as i32));
+    }
+}
