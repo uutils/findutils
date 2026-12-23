@@ -3549,16 +3549,23 @@ fn find_exits_cleanly_on_broken_pipe() {
 #[test]
 fn name_pattern_with_separator_warns() {
     ucmd()
-        .args(&["-name", "a/b"])
+        .args(&["-warn", "-name", "a/b"])
         .succeeds()
         .stderr_contains("'-name' matches against basenames only")
         .stderr_contains("directory separator ('/')")
         .stderr_contains("Did you mean '-wholename'?");
 
     ucmd()
-        .args(&["-iname", "a/b"])
+        .args(&["-warn", "-iname", "a/b"])
         .succeeds()
         .stderr_contains("'-iname' matches against basenames only");
+
+    // Standard input is not a terminal here, so there is no warning by default.
+    ucmd().args(&["-name", "a/b"]).succeeds().no_output();
+    ucmd()
+        .args(&["-warn", "-nowarn", "-name", "a/b"])
+        .succeeds()
+        .no_output();
 }
 
 #[test]
@@ -3596,7 +3603,7 @@ fn name_pattern_without_separator_does_not_warn() {
 #[cfg(unix)]
 fn all_slash_pattern_does_not_warn() {
     ucmd()
-        .args(&["///", "-maxdepth", "0", "-name", "/"])
+        .args(&["///", "-warn", "-maxdepth", "0", "-name", "/"])
         .succeeds()
         .no_stderr();
     ucmd()
