@@ -598,6 +598,7 @@ enum Predicate {
     NoIgnoreReaddirRace,
     Depth,
     Mount,
+    Xdev,
     Sorted,
     Warn,
     NoWarn,
@@ -685,7 +686,7 @@ const PREDICATES: &[(&str, Predicate)] = &[
     ("-d", Predicate::Depth),
     ("-depth", Predicate::Depth),
     ("-mount", Predicate::Mount),
-    ("-xdev", Predicate::Mount),
+    ("-xdev", Predicate::Xdev),
     ("-sorted", Predicate::Sorted),
     ("-warn", Predicate::Warn),
     ("-nowarn", Predicate::NoWarn),
@@ -777,6 +778,7 @@ fn is_global_option(predicate: Predicate) -> bool {
             | Predicate::NoLeaf
             | Predicate::Sorted
             | Predicate::Version
+            | Predicate::Xdev
     )
 }
 
@@ -1397,6 +1399,11 @@ fn build_matcher_tree(
                 Some(TrueMatcher.into_box())
             }
             Predicate::Mount => {
+                config.same_file_system = true;
+                config.skip_mount_points = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::Xdev => {
                 config.same_file_system = true;
                 Some(TrueMatcher.into_box())
             }
