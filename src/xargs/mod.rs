@@ -10,7 +10,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Display,
     fs,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -32,6 +32,9 @@ use signal_hook::{
 };
 #[cfg(not(unix))]
 use std::process::Command as ExecCommand;
+
+/// The signal that ends a command writing to a closed pipe.
+const SIGPIPE: i32 = 13;
 
 mod options {
     pub const COMMAND: &str = "COMMAND";
@@ -729,16 +732,23 @@ impl CommandBuilder<'_> {
                 }
                 Err(e) => Err(CommandExecutionError::CannotRun(e)),
             },
+            // Failures end up the way they would with a real `echo`.
             ExecAction::Echo => {
-                println!(
-                    "{}",
-                    command
-                        .get_args()
-                        .map(|arg| arg.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-                Ok(CommandResult::Success)
+                let line = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                match writeln!(io::stdout(), "{line}") {
+                    Ok(()) => Ok(CommandResult::Success),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        Err(CommandExecutionError::Killed { signal: SIGPIPE })
+                    }
+                    Err(e) => {
+                        eprintln!("echo: write error: {}", strip_errno(&e));
+                        Ok(CommandResult::Failure)
+                    }
+                }
             }
         };
         result.map_err(XargsError::from)
@@ -1841,10 +1851,12 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         Ok(m) => m,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-                // The help/version text already has a newline, so use `print!` here, not `println!`
-                print!("{e}");
-
-                return Ok(CommandResult::Success);
+                // The help/version text already has a newline.
+                let mut stdout = io::stdout();
+                return write!(stdout, "{e}")
+                    .and_then(|()| stdout.flush())
+                    .map(|()| CommandResult::Success)
+                    .map_err(|e| format!("write error: {}", strip_errno(&e)).into());
             }
             _ => return Err(XargsError::from(e.to_string())),
         },
