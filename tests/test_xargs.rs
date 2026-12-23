@@ -824,6 +824,31 @@ fn xargs_exec_verbose() {
 
 #[test]
 #[cfg(unix)]
+fn xargs_exec_script_without_shebang() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    common::test_helpers::create_script(
+        &temp_dir.path().join("script"),
+        "echo \"$#:$1:$2\"\n[ -p /dev/stdin ] && echo \"stdin is open\"\nexit 3\n",
+    );
+    // An earlier `$PATH` entry whose interpreter is missing does not count.
+    let bad_dir = temp_dir.path().join("bad");
+    std::fs::create_dir(&bad_dir).unwrap();
+    common::test_helpers::create_script(&bad_dir.join("script"), "#!/nonexistent/sh\n");
+    let path = std::env::join_paths([bad_dir.as_path(), temp_dir.path()]).unwrap();
+
+    for program in ["./script", "script"] {
+        ucmd()
+            .current_dir(temp_dir.path())
+            .env("PATH", &path)
+            .args(&["-d", "\\n", program, "x  y"])
+            .pipe_in("a  b\n")
+            .fails_with_code(123)
+            .stdout_only("2:x  y:a  b\n");
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn xargs_verbose_quotes_like_a_shell() {
     // -t prints the words separated by spaces, quoting only those a shell
     // would need quoted, not the Rust debug form of the command.

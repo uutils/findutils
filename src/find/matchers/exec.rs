@@ -161,7 +161,9 @@ impl Matcher for SingleExecMatcher {
         if let Some(dir) = dir {
             command.current_dir(dir);
         }
-        match command.status() {
+        match crate::retry_with_shell(command.spawn(), &command, false)
+            .and_then(|mut child| child.wait())
+        {
             Ok(status) => status.success(),
             Err(e) => {
                 report_run_error(&resolved_executable.to_string_lossy(), &e);
@@ -215,7 +217,9 @@ impl MultiExecMatcher {
     }
 
     fn run_command(&self, command: &mut argmax::Command, matcher_io: &mut MatcherIO) {
-        match command.status() {
+        match crate::retry_with_shell(command.spawn(), command, false)
+            .and_then(|mut child| child.wait())
+        {
             Ok(status) => {
                 if !status.success() {
                     matcher_io.set_exit_code(1);

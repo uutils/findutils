@@ -3643,6 +3643,36 @@ fn exec_reports_a_command_it_cannot_run_like_gnu() {
 
 #[test]
 #[cfg(unix)]
+fn exec_script_without_shebang() {
+    let temp_dir = Builder::new().prefix("find_script_").tempdir().unwrap();
+    let start = temp_dir.path().join("start");
+    fs::create_dir_all(start.join("sub")).unwrap();
+    File::create(start.join("sub/file")).unwrap();
+    common::test_helpers::create_script(
+        &start.join("script"),
+        "echo \"${PWD##*/}:$#:$1:$2\"\nexit 3\n",
+    );
+
+    for (action, program, expected) in [
+        ("-exec", "./script", "start:2:x  y:sub/file\n"),
+        ("-exec", "script", "start:2:x  y:sub/file\n"),
+        ("-execdir", "../script", "sub:2:x  y:./file\n"),
+        ("-execdir", "script", "sub:2:x  y:./file\n"),
+    ] {
+        for (end, code) in [(";", 0), ("+", 1)] {
+            ucmd()
+                .current_dir(&start)
+                .env("PATH", &start)
+                .args(&["sub", "-type", "f", action, program, "x  y", "{}", end])
+                .run()
+                .code_is(code)
+                .stdout_only(expected);
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn missing_starting_point_is_named_without_os_error() {
     ucmd()
         .args(&["./test_data/simple/abbbc", "xyz.nonexistentDir"])
