@@ -8,7 +8,7 @@ pub mod error;
 pub mod matchers;
 
 use error::ParseError;
-use matchers::{Follow, WalkEntry, WalkError};
+use matchers::{Follow, WalkEntry};
 use std::cell::RefCell;
 use std::env;
 use std::error::Error;
@@ -395,13 +395,13 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
 
 /// The device an entry is on, or `None` if it is unknown.
 #[cfg(unix)]
-fn device(metadata: Result<&Metadata, WalkError>) -> Option<u64> {
+fn device(metadata: Option<&Metadata>) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
-    metadata.ok().map(MetadataExt::dev)
+    metadata.map(MetadataExt::dev)
 }
 
 #[cfg(not(unix))]
-fn device(_metadata: Result<&Metadata, WalkError>) -> Option<u64> {
+fn device(_metadata: Option<&Metadata>) -> Option<u64> {
     None
 }
 
@@ -432,13 +432,7 @@ fn process_dir(
 
     // Looked up here because -mindepth can hide the starting point's own entry.
     let root_device = if config.skip_mount_points {
-        device(
-            config
-                .follow
-                .root_metadata(dir)
-                .as_ref()
-                .map_err(Clone::clone),
-        )
+        device(config.follow.root_metadata(dir).ok().as_ref())
     } else {
         None
     };
@@ -478,7 +472,8 @@ fn process_dir(
             // descending, so skip_current_dir would skip the rest of the parent.
             Ok(entry)
                 if root_device.is_some()
-                    && device(entry.metadata()).is_some_and(|dev| Some(dev) != root_device) => {}
+                    && device(entry.metadata().ok())
+                        .is_some_and(|dev| Some(dev) != root_device) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 
