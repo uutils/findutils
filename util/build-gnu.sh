@@ -20,6 +20,9 @@ if test ! -d ../findutils.gnu; then
     tar -xJf "${tarball}" -C ../findutils.gnu --strip-components=1
 fi
 
+# Version of the rust implementation, which the tests have to expect.
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+
 # build the rust implementation
 : ${PROFILE:=release}
 cargo build --profile="${PROFILE}"
@@ -35,7 +38,10 @@ fi
 if test ! -f Makefile; then
     # Older gnulib does not build in C23 mode (default for newer GCC)
     ./configure --quiet CFLAGS="${CFLAGS:--O2} -std=gnu17"
-    make -j "$(nproc)"
+    # locate and updatedb stay the GNU ones, but help-version.sh wants a single
+    # version for all the programs.
+    sed -i "s/^\(#define \(PACKAGE_\)\?VERSION\) .*/\1 \"${VERSION}\"/" config.h
+    make VERSION="${VERSION}" -j "$(nproc)"
 fi
 
 # overwrite the GNU version with the rust impl
@@ -48,7 +54,7 @@ if test -n "$1"; then
 fi
 
 # Run the tests
-make check-TESTS $RUN_TEST || :
+make check-TESTS VERSION="${VERSION}" $RUN_TEST || :
 make -C find/testsuite check || :
 make -C xargs/testsuite check || :
 
