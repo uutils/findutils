@@ -754,6 +754,46 @@ fn xargs_exec_negative_parallel() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn xargs_reports_output_errors() {
+    let full = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+
+    for option in ["--help", "--version"] {
+        ucmd()
+            .arg(option)
+            .set_stdout(full())
+            .fails_with_code(1)
+            .stderr_contains("write error: No space left on device");
+    }
+
+    // Without a command the output is written by xargs itself.
+    ucmd()
+        .arg("-n1")
+        .pipe_in("left right")
+        .set_stdout(full())
+        .fails_with_code(123)
+        .stderr_is("echo: write error: No space left on device\n".repeat(2));
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_stops_when_its_output_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .arg("-n1")
+        .pipe_in("left right")
+        .set_stdout(writer)
+        .fails_with_code(125)
+        .stderr_contains("killed with signal 13");
+}
+
+#[test]
 fn xargs_exec_not_found() {
     ucmd()
         .args(&["this-file-does-not-exist"])
