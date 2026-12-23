@@ -75,7 +75,7 @@ use std::{
     str::FromStr,
     time::SystemTime,
 };
-use uucore::error::strip_errno;
+use uucore::{error::strip_errno, fs::FileInformation};
 
 use super::error::{self, ParseError};
 use super::{Config, Dependencies};
@@ -503,11 +503,11 @@ fn parse_str_to_newer_args(input: &str) -> Option<(String, String)> {
 
 /// Opens (creating or truncating) the output file of `-fprint` and friends.
 /// `/dev/stdout` and `/dev/stderr` reuse the real streams, `None` means stdout.
-/// Any other path is opened once: later actions targeting it get a handle that
-/// shares its cursor.
+/// Actions whose paths lead to the same file, however spelled or linked, share
+/// one cursor.
 fn get_or_create_file(
     path: &str,
-    output_files: &mut HashMap<PathBuf, File>,
+    output_files: &mut HashMap<FileInformation, File>,
 ) -> Result<Option<File>, Box<dyn Error>> {
     if path == "/dev/stdout" {
         return Ok(None);
@@ -526,14 +526,17 @@ fn get_or_create_file(
         #[cfg(any(unix, windows))]
         return Ok(Some(handle.into()));
     }
-    if let Some(file) = output_files.get(Path::new(path)) {
-        return Ok(Some(file.try_clone()?));
-    }
-
+    // Truncating a file again is harmless: nothing is written while parsing.
     let file = name_file(path, File::create(path).map_err(Into::into))?;
-    let action_file = file.try_clone()?;
-    output_files.insert(PathBuf::from(path), file);
-    Ok(Some(action_file))
+    let identity = FileInformation::from_file(&file)?;
+    if let Some(shared) = output_files.get(&identity) {
+        return Ok(Some(shared.try_clone()?));
+    }
+    // WASI cannot duplicate handles; a lone output file must still work there.
+    if let Ok(shared) = file.try_clone() {
+        output_files.insert(identity, shared);
+    }
+    Ok(Some(file))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
@@ -828,7 +831,7 @@ fn build_matcher_tree(
     args: &[&str],
     config: &mut Config,
     regex_type: &mut RegexType,
-    output_files: &mut HashMap<PathBuf, File>,
+    output_files: &mut HashMap<FileInformation, File>,
     arg_index: usize,
     mut open_bracket: Option<usize>,
 ) -> Result<(usize, Box<dyn Matcher>), Box<dyn Error>> {
@@ -2614,11 +2617,24 @@ mod tests {
         let _ = fs::remove_file("test_data/get_or_create_file_test");
 
         // test create file
-        let file = get_or_create_file("test_data/get_or_create_file_test", &mut output_files);
-        assert!(file.is_ok());
+        let mut first = get_or_create_file("test_data/get_or_create_file_test", &mut output_files)
+            .unwrap()
+            .unwrap();
+        let mut second = get_or_create_file(
+            "test_data/../test_data/get_or_create_file_test",
+            &mut output_files,
+        )
+        .unwrap()
+        .unwrap();
 
-        let file = get_or_create_file("test_data/get_or_create_file_test", &mut output_files);
-        assert!(file.is_ok());
+        // Both handles move the same cursor.
+        first.write_all(b"one ").unwrap();
+        second.write_all(b"two ").unwrap();
+        first.write_all(b"three").unwrap();
+        assert_eq!(
+            fs::read("test_data/get_or_create_file_test").unwrap(),
+            b"one two three"
+        );
 
         // A missing parent directory makes the creation fail even for root,
         // who could otherwise create (and truncate) any file.
