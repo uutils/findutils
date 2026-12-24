@@ -9,6 +9,8 @@
 // testing-commandline binary is guaranteed to be built first.
 use uutests::util::{CmdResult, TestScenario};
 
+#[cfg(unix)]
+use common::test_helpers::command_ignoring_sigchld;
 use common::test_helpers::path_to_testing_commandline;
 
 mod common;
@@ -1482,5 +1484,24 @@ fn xargs_without_max_procs_is_killed_by_sigusr() {
             kill(xargs, signal).unwrap();
         });
         assert_eq!(status.signal(), Some(signal as i32));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_with_sigchld_ignored() {
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut input, b"a b").unwrap();
+
+    for (command, code) in [("true", 0), ("false", 123)] {
+        let output = command_ignoring_sigchld(env!("CARGO_BIN_EXE_xargs"))
+            .arg("-a")
+            .arg(input.path())
+            .args(["-n1", "-P2", command])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     }
 }

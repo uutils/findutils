@@ -20,6 +20,8 @@ use std::os::unix::fs::symlink;
 #[cfg(windows)]
 use std::os::windows::fs::{symlink_dir, symlink_file};
 
+#[cfg(unix)]
+use common::test_helpers::command_ignoring_sigchld;
 use common::test_helpers::fix_up_slashes;
 
 mod common;
@@ -3737,4 +3739,25 @@ fn find_debug_option() {
         .no_stderr()
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
+}
+
+#[test]
+#[cfg(unix)]
+fn exec_with_sigchld_ignored() {
+    // With SIGCHLD ignored, the exit status got lost and `true` counted as false.
+    for action in ["-exec", "-execdir"] {
+        let temp_dir = Builder::new().prefix("sigchld").tempdir().unwrap();
+        let file = temp_dir.path().join("keep");
+        File::create(&file).unwrap();
+
+        let output = command_ignoring_sigchld(env!("CARGO_BIN_EXE_find"))
+            .arg(temp_dir.path())
+            .args(["-type", "f", "!", action, "true", ";", "-delete"])
+            .output()
+            .unwrap();
+
+        assert!(file.exists(), "{action} true deleted the file");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    }
 }
