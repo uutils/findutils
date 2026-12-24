@@ -1609,7 +1609,8 @@ fn attach_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String> {
     out
 }
 
-fn xargs_command() -> clap::Command {
+/// Build the xargs command for argument parsing and manual page generation.
+pub fn xargs_command() -> clap::Command {
     clap::Command::new("xargs")
         .version(crate_version!())
         .args_override_self(true)

@@ -20,17 +20,15 @@ cargo install findutils
 
 ## Manual pages
 
-The source tree includes section 1 pages for all four utilities.
-From the repository root, preview a page with `man ./docs/man/find.1`.
-
-To stage the pages for a package, install them under its manual directory.
+Generate the section 1 pages from the repository root. The generator uses
+the same command definitions as `locate`, `updatedb` and `xargs`. It also
+copies the handwritten page for `find`, which has its own expression parser.
 
 ```sh
-mkdir -p stage/share/man/man1
-install -m 644 docs/man/*.1 stage/share/man/man1/
+cargo run --locked --example manpages -- stage/share/man/man1
+man -M "$PWD/stage/share/man" 1 find
 ```
 
-To read the staged pages, run `man -M "$PWD/stage/share/man" 1 find`.
 Use a separate prefix if your system already ships pages with these names.
 
 ## Linux

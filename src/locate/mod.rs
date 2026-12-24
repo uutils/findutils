@@ -328,12 +328,15 @@ impl TryFrom<ArgMatches> for ParsedInfo {
     }
 }
 
-fn uu_app() -> Command {
+/// Build the locate command for argument parsing and manual page generation.
+pub fn uu_app() -> Command {
     Command::new("locate")
+        .about("Search a database of file names")
         .version(crate_version!())
         .args_override_self(true)
         .arg(
             Arg::new("all")
+                .help("Require every pattern to match")
                 .short('A')
                 .short_alias('a')
                 .long("all")
@@ -341,6 +344,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("basename")
+                .help("Match only the last component of each path")
                 .short('b')
                 .long("basename")
                 .action(ArgAction::SetTrue)
@@ -348,6 +352,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("count")
+                .help("Print the number of matches")
                 .short('c')
                 .long("count")
                 .action(ArgAction::SetTrue)
@@ -355,6 +360,9 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("database")
+                .help(
+                    "Read a list of databases separated by colons on Unix or semicolons on Windows",
+                )
                 .short('d')
                 .long("database")
                 .env("LOCATE_PATH")
@@ -363,6 +371,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("existing")
+                .help("Keep only paths that still exist")
                 .short('e')
                 .long("existing")
                 .action(ArgAction::SetTrue)
@@ -370,6 +379,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("non-existing")
+                .help("Keep only paths that no longer exist")
                 .short('E')
                 .long("non-existing")
                 .action(ArgAction::SetTrue)
@@ -377,12 +387,14 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("follow")
+                .help("Follow symbolic links when checking existence (default)")
                 .short('L')
                 .action(ArgAction::SetTrue)
                 .overrides_with("nofollow"),
         )
         .arg(
             Arg::new("nofollow")
+                .help("Check the link itself when checking existence")
                 .short('P')
                 .short_alias('H')
                 .action(ArgAction::SetTrue)
@@ -390,12 +402,14 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("ignore-case")
+                .help("Ignore case when matching")
                 .short('i')
                 .long("ignore-case")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("limit")
+                .help("Stop after this many matches across all databases")
                 .short('l')
                 .long("limit")
                 .value_parser(value_parser!(usize))
@@ -403,6 +417,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("max-database-age")
+                .help("Warn when a database is older than this many days")
                 .long("max-database-age")
                 .value_parser(value_parser!(usize))
                 .default_value("8")
@@ -410,24 +425,28 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("mmap")
+                .help("Accepted for compatibility, with no effect")
                 .short('m')
                 .long("mmap")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("null")
+                .help("Terminate each path with a NUL byte instead of a newline")
                 .short('0')
                 .long("null")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("print")
+                .help("Also print matching paths when counting or reporting statistics")
                 .short('p')
                 .long("print")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("wholename")
+                .help("Match the entire path (default)")
                 .short('w')
                 .long("wholename")
                 .action(ArgAction::SetFalse)
@@ -435,12 +454,14 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("regex")
+                .help("Treat patterns as regular expressions")
                 .short('r')
                 .long("regex")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("regextype")
+                .help("Select the regular expression syntax for --regex")
                 .long("regextype")
                 .value_parser([
                     "findutils-default",
@@ -458,12 +479,14 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("stdio")
+                .help("Accepted for compatibility, with no effect")
                 .short('s')
                 .long("stdio")
                 .action(ArgAction::SetTrue),
         )
         .arg(
             Arg::new("statistics")
+                .help("Show database statistics")
                 .short('S')
                 .long("statistics")
                 .action(ArgAction::SetTrue)
@@ -471,6 +494,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("patterns")
+                .help("Match any of these substrings by default. Optional with --statistics")
                 .num_args(1..)
                 .action(ArgAction::Append)
                 .value_parser(value_parser!(String))
