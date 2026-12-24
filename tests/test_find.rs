@@ -4708,3 +4708,62 @@ fn error_keeps_the_spelling_of_the_starting_point() {
         .no_stdout()
         .stderr_contains("'top//open/locked'");
 }
+
+#[test]
+fn operators_with_a_leading_dash_are_accepted_with_a_warning() {
+    ucmd()
+        .args(&[
+            "./test_data/simple",
+            "-maxdepth",
+            "1",
+            "-(",
+            "-name",
+            "abbbc",
+            "-)",
+        ])
+        .succeeds()
+        .stdout_is("./test_data/simple/abbbc\n")
+        .stderr_contains(
+            "warning: operator '-(' (with leading dash '-') will no longer be accepted",
+        )
+        .stderr_contains(
+            "warning: operator '-)' (with leading dash '-') will no longer be accepted",
+        );
+}
+
+#[test]
+fn dashed_operators_behave_like_the_plain_ones() {
+    // `-!` negates the next test.
+    ucmd()
+        .args(&[
+            "./test_data/simple",
+            "-name",
+            "abbbc",
+            "-!",
+            "-name",
+            "subdir",
+        ])
+        .succeeds()
+        .stdout_is("./test_data/simple/abbbc\n")
+        .stderr_contains("warning: operator '-!'");
+
+    // `-,` runs both sides and keeps the result of the second.
+    ucmd()
+        .args(&[
+            "./test_data/simple",
+            "-name",
+            "abbbc",
+            "-,",
+            "-name",
+            "subdir",
+        ])
+        .succeeds()
+        .stdout_is("./test_data/simple/subdir\n")
+        .stderr_contains("warning: operator '-,'");
+
+    // Empty dashed parentheses are still an error.
+    ucmd()
+        .args(&["./test_data/simple", "-(", "-)"])
+        .fails()
+        .stderr_contains("empty parentheses are not allowed");
+}
