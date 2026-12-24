@@ -5,6 +5,8 @@
 // https://opensource.org/licenses/MIT.
 
 fn main() {
+    findutils::install_sigchld();
+
     // `std::env::args` panics on a non-UTF-8 argument, so read the arguments
     // with `args_os` and report the first invalid one instead of aborting.
     let args = match std::env::args_os()
