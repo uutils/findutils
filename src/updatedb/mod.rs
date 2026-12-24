@@ -107,11 +107,14 @@ impl Display for DbFormat {
     }
 }
 
-fn uu_app() -> Command {
+/// Build the updatedb command for argument parsing and manual page generation.
+pub fn uu_app() -> Command {
     Command::new("updatedb")
+        .about("Build a file name database for locate")
         .version(crate_version!())
         .arg(
             Arg::new("findoptions")
+                .help("Pass whitespace-separated options to find")
                 .long("findoptions")
                 .require_equals(true)
                 .env("FINDOPTIONS")
@@ -119,12 +122,14 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("localpaths")
+                .help("Search these whitespace-separated paths (default: /)")
                 .long("localpaths")
                 .require_equals(true)
                 .action(ArgAction::Set),
         )
         .arg(
             Arg::new("netpaths")
+                .help("Include these additional whitespace-separated paths")
                 .long("netpaths")
                 .require_equals(true)
                 .env("NETPATHS")
@@ -132,6 +137,10 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("prunepaths")
+                .help(
+                    "Pass each whitespace-separated regular expression to find -regex and skip \
+                     matching paths and their descendants (default: /tmp /usr/tmp /var/tmp /afs)",
+                )
                 .long("prunepaths")
                 .require_equals(true)
                 .env("PRUNEPATHS")
@@ -139,6 +148,9 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("prunefs")
+                .help(
+                    "Skip file systems of these whitespace-separated types (default: nfs NFS proc)",
+                )
                 .long("prunefs")
                 .require_equals(true)
                 .env("PRUNEFS")
@@ -146,6 +158,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("output")
+                .help("Write the database to this file, replacing its contents")
                 .long("output")
                 .require_equals(true)
                 .value_parser(value_parser!(PathBuf))
@@ -154,6 +167,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("localuser")
+                .help("Accepted for compatibility, does not change the user running the scan")
                 .long("localuser")
                 .require_equals(true)
                 .env("LOCALUSER")
@@ -161,6 +175,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("netuser")
+                .help("Accepted for compatibility, does not change the user running the scan")
                 .long("netuser")
                 .require_equals(true)
                 .env("NETUSER")
@@ -168,6 +183,7 @@ fn uu_app() -> Command {
         )
         .arg(
             Arg::new("dbformat")
+                .help("Select the database format")
                 .long("dbformat")
                 .require_equals(true)
                 .value_parser(PossibleValuesParser::new(["LOCATE02"]).map(|_| DbFormat::Locate02))

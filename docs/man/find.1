@@ -1,4 +1,4 @@
-.Dd December 22, 2026
+.Dd December 24, 2026
 .Dt FIND 1
 .Os uutils findutils
 .Sh NAME
@@ -7,6 +7,8 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl H | Fl L | Fl P
+.Op Fl O Ns Ar level
+.Op Fl D Ar flags
 .Op Ar path ...
 .Op Ar expression
 .Sh DESCRIPTION
@@ -26,6 +28,15 @@ examines symbolic links themselves (the default),
 follows links given on the command line, and
 .Fl L
 also follows links encountered during traversal.
+.Pp
+.Fl O
+accepts optimization levels 0 through 3.
+.Fl D
+checks the debug flags.
+Use
+.Fl D Cm help
+to list them.
+Neither setting changes the search.
 .Sh EXPRESSIONS
 Adjacent tests are joined by logical AND
 .Pq Fl a .
@@ -34,9 +45,20 @@ Negation
 binds more tightly than AND, which binds more tightly than OR
 .Pq Fl o .
 Evaluation stops as soon as the result of an AND or OR is known.
+The longer names are
+.Fl not ,
+.Fl and
+and
+.Fl or .
+A comma evaluates both expressions and takes the result of the second.
 Quote parentheses and patterns to keep the shell from expanding them.
 .Pp
-Common options and tests include the following.
+For numeric tests, prefix the number with
+.Cm +
+for more than or
+.Cm -
+for less than.
+.Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl mindepth Ar n , Fl maxdepth Ar n
 Apply tests and actions beginning at depth
@@ -45,10 +67,24 @@ or descend no farther than depth
 .Ar n ,
 respectively.
 Starting paths have depth zero.
-.It Fl depth
+.It Fl d , Fl depth
 Visit directory contents before the directory itself.
 .It Fl xdev
 Stay on the starting file system.
+.It Fl mount
+Skip other file systems including their mount points.
+.It Fl follow
+Follow symbolic links.
+.It Fl noleaf
+Accepted for compatibility.
+No directory link count optimization is used.
+.It Fl ignore_readdir_race , Fl noignore_readdir_race
+Suppress or report errors for entries that disappear during traversal.
+Reporting is the default.
+.It Fl warn , Fl nowarn
+Enable or disable warnings.
+.It Fl daystart
+Measure subsequent age tests from the start of today.
 .It Fl sorted
 Visit entries in each directory in name order.
 This is a uutils extension.
@@ -57,45 +93,99 @@ Read NUL-terminated starting paths from
 .Ar file ,
 or from standard input if it is
 .Sq - .
+.It Fl regextype Ar syntax
+Select the syntax for subsequent regular expressions.
+The default is
+.Cm emacs .
+.El
+.Sh TESTS
+.Bl -tag -width Ds
 .It Fl name Ar pattern , Fl iname Ar pattern
 Match the final path component against a shell pattern.
 The second form ignores case.
 .It Fl path Ar pattern , Fl ipath Ar pattern
 Match the entire path, including the starting path.
 The second form ignores case.
+.It Fl wholename Ar pattern , Fl iwholename Ar pattern
+Aliases for
+.Fl path
+and
+.Fl ipath .
+.It Fl lname Ar pattern , Fl ilname Ar pattern
+Match a symbolic link's target against a shell pattern.
+The second form ignores case.
 .It Fl regex Ar expression , Fl iregex Ar expression
 Match the whole path against a regular expression.
 The second form ignores case.
-Use
-.Fl regextype Ar syntax
-before these tests to select a syntax.
 .It Fl type Ar kind
-Match by file type, for example
-.Cm f
-for regular files,
-.Cm d
-for directories, or
-.Cm l
-for symbolic links.
+Match block devices, character devices, directories, regular files,
+symbolic links, named pipes or sockets with
+.Cm b , c , d , f , l , p
+or
+.Cm s ,
+respectively.
+.It Fl xtype Ar kind
+For a symbolic link, test the type that
+.Fl type
+would check with the opposite link following policy.
+.It Fl fstype Ar type
+Match the file system type.
+.It Fl perm Ar mode
+Match permission bits exactly using an octal or symbolic mode.
+Prefix the mode with
+.Cm -
+to require all specified bits or
+.Cm /
+to require any of them.
+.It Fl readable , Fl writable , Fl executable
+Check whether the current user can read, write or execute the entry.
+.It Fl user Ar user , Fl group Ar group
+Match the owner or group by name or numeric ID.
+.It Fl uid Ar n , Fl gid Ar n
+Test the numeric user or group ID.
+.It Fl nouser , Fl nogroup
+Match entries whose user or group ID has no corresponding name.
+.It Fl samefile Ar file
+Match the same file as the reference, including hard links.
+.It Fl inum Ar n , Fl links Ar n
+Test the inode number or hard link count on Unix.
+.It Fl true , Fl false
+Always succeed or always fail.
 .It Fl empty
 Match empty regular files and empty directories.
-.It Fl size Ar n Ns Op Cm c
-Test the size in 512-byte blocks, rounded up, or bytes with the
+.It Fl size Ar n Ns Op Ar unit
+Round the size up to the next whole unit.
+Use
+.Cm b
+for 512-byte blocks (the default),
 .Cm c
-suffix.
-Prefix the number with
-.Cm +
-for more than or
-.Cm -
-for less than.
-.It Fl newer Ar file
-Match entries modified after
-.Ar file .
-.It Fl mtime Ar n , Fl mmin Ar n
-Test the age of the last modification in full 24-hour periods or minutes.
+for bytes,
+.Cm w
+for two-byte words, or
+.Cm k , M , G
+for units of 1024, 1048576 or 1073741824 bytes.
+.It Fl newer Ar file , Fl anewer Ar file , Fl cnewer Ar file
+Compare the entry's modification, access or status change time, respectively,
+with the modification time of the reference file.
+Match if the entry's time is later.
+.It Fl newerXY Ar reference
+Compare timestamp X of the entry with timestamp Y of the reference.
+Use
+.Cm a , B , c
+or
+.Cm m
+for access, birth, status change or modification time.
+With Y set to
+.Cm t ,
+the reference is a date string instead of a file.
+.It Fl atime Ar n , Fl ctime Ar n , Fl mtime Ar n
+Test the age of the last access, status change or modification in days.
+.It Fl amin Ar n , Fl cmin Ar n , Fl mmin Ar n
+Test the same ages in minutes.
+.It Fl used Ar n
+Test the number of days between the last status change and subsequent access.
 .El
-.Pp
-Common actions include the following.
+.Sh ACTIONS AND OUTPUT
 .Bl -tag -width Ds
 .It Fl print , Fl print0
 Write the path followed by a newline or a NUL byte, respectively.
@@ -106,12 +196,30 @@ For example,
 expands to the path and
 .Cm %f
 to its final component.
+.It Fl fprint Ar file , Fl fprint0 Ar file , Fl fprintf Ar file Ar format
+Write the output of
+.Fl print , Fl print0
+or
+.Fl printf
+to a file.
+.It Fl ls , Fl fls Ar file
+Write a long listing to standard output or to a file.
 .It Fl exec Ar command Oo Ar argument ... Oc Ic {} Ic \e;
 Run a command for each match, substituting the current path for
 .Ic {} .
 Terminate the command with a semicolon quoted for the shell.
 .It Fl exec Ar command Oo Ar argument ... Oc Ic {} +
 Pass several matching paths to each invocation.
+.It Fl execdir Ar command Ar ... Ic \e; | +
+Like
+.Fl exec ,
+but run the command in the directory containing the match.
+.It Fl ok Ar command Ar ... Ic \e; , Fl okdir Ar command Ar ... Ic \e;
+Like the semicolon forms of
+.Fl exec
+and
+.Fl execdir ,
+but ask for confirmation before each invocation.
 .It Fl prune
 Skip the contents of the current directory.
 This has no effect with
@@ -128,10 +236,27 @@ Stop the search.
 .El
 .Pp
 Use
+.Fl help
+or
 .Fl Fl help
-for the full list of supported expressions or
+for usage, and
+.Fl version
+or
 .Fl Fl version
-to display the version.
+for the version.
+.Sh ENVIRONMENT
+.Bl -tag -width UUTILS_DIAG
+.It Ev UUTILS_DIAG
+Set to
+.Cm always
+for detailed diagnostics or
+.Cm never
+for single-line errors.
+By default, detailed diagnostics appear when standard error is a terminal.
+.It Ev NO_COLOR
+Disable color in diagnostic reports.
+Redirected reports are always plain text.
+.El
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
