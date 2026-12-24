@@ -10,17 +10,22 @@ pub mod matchers;
 use error::ParseError;
 use matchers::{Follow, WalkEntry};
 use std::cell::RefCell;
+use std::env;
 use std::error::Error;
-#[cfg(unix)]
+use std::fs::Metadata;
 use std::io::IsTerminal;
 use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
+use uucore::error::strip_errno;
 use walkdir::WalkDir;
 
 pub struct Config {
+    /// Whether to stay out of directories on other file systems (-xdev, -mount).
     same_file_system: bool,
+    /// Whether to ignore the mount points themselves as well (-mount).
+    skip_mount_points: bool,
     depth_first: bool,
     /// Whether -depth (or -d) was given, rather than implied by -delete.
     explicit_depth: bool,
@@ -37,6 +42,8 @@ pub struct Config {
     today_start: bool,
     no_leaf_dirs: bool,
     ignore_readdir_race: bool,
+    warnings_enabled: bool,
+    last_non_option: Option<String>,
     follow: Follow,
     files0_argument: Option<String>,
     /// Whether the expression uses -ok or -okdir, which prompt on stderr and
@@ -51,6 +58,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             same_file_system: false,
+            skip_mount_points: false,
             depth_first: false,
             explicit_depth: false,
             uses_prune: false,
@@ -67,6 +75,8 @@ impl Default for Config {
             // a compatibility item for GNU findutils.
             no_leaf_dirs: false,
             ignore_readdir_race: false,
+            warnings_enabled: false,
+            last_non_option: None,
             follow: Follow::Never,
             files0_argument: None, // This option exclusively for -files0-from argument.
             interactive_exec: false,
@@ -197,7 +207,7 @@ impl Files0Paths {
             )
         } else {
             let file = std::fs::File::open(name)
-                .map_err(|e| format!("cannot open '{}' for reading: {}", name, e))?;
+                .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
             (Box::new(BufReader::new(file)), name.to_string())
         };
         Ok(Self {
@@ -216,7 +226,14 @@ impl Iterator for Files0Paths {
         loop {
             let mut buffer = Vec::new();
             match self.reader.read_until(0, &mut buffer) {
-                Err(e) => return Some(Err(e.into())),
+                Err(e) => {
+                    return Some(Err(format!(
+                        "'{}': read error: {}",
+                        self.source,
+                        strip_errno(&e)
+                    )
+                    .into()));
+                }
                 Ok(0) => return None,
                 Ok(_) => self.position += 1,
             }
@@ -267,7 +284,11 @@ const DEBUG_FLAGS: &[(&str, &str)] = &[
 fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     let mut paths = vec![];
     let mut i = 0;
-    let mut config = Config::default();
+    let mut config = Config {
+        warnings_enabled: std::io::stdin().is_terminal()
+            && env::var_os("POSIXLY_CORRECT").is_none(),
+        ..Config::default()
+    };
 
     while i < args.len() {
         match args[i] {
@@ -372,6 +393,18 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     })
 }
 
+/// The device an entry is on, or `None` if it is unknown.
+#[cfg(unix)]
+fn device(metadata: Option<&Metadata>) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    metadata.map(MetadataExt::dev)
+}
+
+#[cfg(not(unix))]
+fn device(_metadata: Option<&Metadata>) -> Option<u64> {
+    None
+}
+
 fn process_dir(
     dir: &str,
     config: &Config,
@@ -397,6 +430,13 @@ fn process_dir(
         walkdir = walkdir.sort_by(|a, b| a.file_name().cmp(b.file_name()));
     }
 
+    // Looked up here because -mindepth can hide the starting point's own entry.
+    let root_device = if config.skip_mount_points {
+        device(config.follow.root_metadata(dir).ok().as_ref())
+    } else {
+        None
+    };
+
     let mut ret = 0;
 
     // Slightly yucky loop handling here :-(. See docs for
@@ -416,7 +456,7 @@ fn process_dir(
                     && err.depth().is_some_and(|depth| depth > 0) => {}
             Err(err) => {
                 ret = 1;
-                let message = uucore::error::strip_errno(&io::Error::from(&err));
+                let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
                     Some(path) => writeln!(
                         &mut stderr(),
@@ -428,6 +468,12 @@ fn process_dir(
                 }
                 .unwrap();
             }
+            // Nothing to prune here: same_file_system already keeps WalkDir from
+            // descending, so skip_current_dir would skip the rest of the parent.
+            Ok(entry)
+                if root_device.is_some()
+                    && device(entry.metadata().ok())
+                        .is_some_and(|dev| Some(dev) != root_device) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 
@@ -559,13 +605,15 @@ Positional options:
  -maxdepth N              Descend at most N levels
  -mindepth N              Do not apply tests at levels less than N
  -d / -depth              Process directory contents before directory itself
- -mount / -xdev           Do not descend into other file systems
+ -mount                   Ignore other file systems, including their mount points
+ -xdev                    Do not descend into other file systems
  -noleaf                  Do not optimize by assuming 2+ hard links
  -ignore_readdir_race     Do not report files that vanish during the search
  -noignore_readdir_race   Report files that vanish during the search (default)
  -sorted                  Sort directory contents by name (non-standard)
  -regextype type          Set regex syntax (default: emacs)
  -files0-from file        Read starting points from file, NUL-separated
+ -warn / -nowarn          Turn warning messages on or off
 
 Tests:
  -name pattern            Base name matches shell pattern

@@ -414,6 +414,26 @@ fn convert_arg_to_comparable_value(
     )))
 }
 
+/// Converts the argument of a time option (`-amin`, `-atime`, `-used`, ...).
+///
+/// A NaN gets GNU find's own message, which names the argument without its
+/// sign. The NaN is recognised behind at most two signs, the same as a number
+/// in `convert_arg_to_comparable_value`: the first sign picks the comparison
+/// and the value may carry one more. With three or more signs, as in `---nan`,
+/// the argument is not a NaN but an invalid argument like `---1`.
+fn convert_time_arg(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    let unsigned = value_as_string.trim_start_matches(['+', '-']);
+    if value_as_string.len() - unsigned.len() <= 2 && unsigned.eq_ignore_ascii_case("nan") {
+        return Err(From::from(format!(
+            "invalid not-a-number argument: `{unsigned}'"
+        )));
+    }
+    convert_arg_to_comparable_value(option_name, value_as_string)
+}
+
 fn convert_arg_to_comparable_value_and_suffix(
     option_name: &str,
     value_as_string: &str,
@@ -439,6 +459,22 @@ fn convert_arg_to_comparable_value_and_suffix(
         "Expected a decimal integer (with optional + or - prefix) and \
          (optional suffix) argument to {option_name}, but got `{value_as_string}'"
     )))
+}
+
+/// Parses the argument of `-inum`, `-links`, `-uid` and `-gid`.
+///
+/// GNU find reads these like the number of `-size`, but without a suffix. The
+/// time options are more lenient: they also accept a second '-', as in "+-3".
+fn convert_arg_to_comparable_integer(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    match convert_arg_to_comparable_value_and_suffix(option_name, value_as_string) {
+        Ok((value, suffix)) if suffix.is_empty() => Ok(value),
+        _ => Err(From::from(format!(
+            "non-numeric argument to {option_name}: '{value_as_string}'"
+        ))),
+    }
 }
 
 /// Parses a `-newerXt` date in `date -d` syntax, in local time, to Unix milliseconds.
@@ -582,7 +618,10 @@ enum Predicate {
     NoIgnoreReaddirRace,
     Depth,
     Mount,
+    Xdev,
     Sorted,
+    Warn,
+    NoWarn,
     MaxDepth,
     MinDepth,
     Help,
@@ -667,8 +706,10 @@ const PREDICATES: &[(&str, Predicate)] = &[
     ("-d", Predicate::Depth),
     ("-depth", Predicate::Depth),
     ("-mount", Predicate::Mount),
-    ("-xdev", Predicate::Mount),
+    ("-xdev", Predicate::Xdev),
     ("-sorted", Predicate::Sorted),
+    ("-warn", Predicate::Warn),
+    ("-nowarn", Predicate::NoWarn),
     ("-maxdepth", Predicate::MaxDepth),
     ("-mindepth", Predicate::MinDepth),
     ("-help", Predicate::Help),
@@ -737,6 +778,65 @@ fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
     }
 }
 
+/// A "global option" (GNU find's term) applies to the whole command instead
+/// of a specific test, so unlike a test it takes effect no matter where in
+/// the expression it appears; `-maxdepth` after `-type f`, for instance,
+/// still limits the depth of every path find visits, not just descendants of
+/// paths matching `-type f`. GNU find warns when one appears after a test, as
+/// implemented by `warn_if_global_option_follows_test` below.
+fn is_global_option(predicate: Predicate) -> bool {
+    matches!(
+        predicate,
+        Predicate::Depth
+            | Predicate::Files0From
+            | Predicate::Help
+            | Predicate::IgnoreReaddirRace
+            | Predicate::MaxDepth
+            | Predicate::MinDepth
+            | Predicate::Mount
+            | Predicate::NoIgnoreReaddirRace
+            | Predicate::NoLeaf
+            | Predicate::Sorted
+            | Predicate::Version
+            | Predicate::Xdev
+    )
+}
+
+fn is_testing_criterion(predicate: Predicate) -> bool {
+    !is_global_option(predicate)
+        && !matches!(
+            predicate,
+            Predicate::DayStart
+                | Predicate::Follow
+                | Predicate::RegexType
+                | Predicate::Warn
+                | Predicate::NoWarn
+                | Predicate::Not
+                | Predicate::And
+                | Predicate::Or
+                | Predicate::Comma
+                | Predicate::OpenParen
+                | Predicate::CloseParen
+        )
+}
+
+fn is_warnable_global_option(predicate: Predicate) -> bool {
+    is_global_option(predicate) && !matches!(predicate, Predicate::Help | Predicate::Version)
+}
+
+fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, config: &Config) {
+    if config.warnings_enabled && is_warnable_global_option(predicate) {
+        if let Some(previous) = &config.last_non_option {
+            eprintln!(
+                "find: warning: you have specified the global option {argument} after the argument \
+                 {previous}, but global options are not positional, i.e., {argument} \
+                 affects tests specified before it as well as those specified after it.  Please \
+                 specify global options before other arguments."
+            );
+        }
+    }
+}
+
 /// The main "translate command-line args into a matcher" function. Will call
 /// itself recursively if it encounters an opening bracket. A successful return
 /// consists of a tuple containing the new index into the args array to use (if
@@ -770,6 +870,8 @@ fn build_matcher_tree(
     let mut seen_expression_token = false;
     while i < args.len() {
         let predicate = lookup_predicate(args[i]);
+        let argument = args[i];
+        warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;
         if !matches!(predicate, Predicate::Files0From) {
             seen_expression_token = true;
@@ -872,6 +974,20 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 i += 1;
+                // GNU find warns when a -name/-iname pattern contains a directory
+                // separator: -name matches basenames only, so such a pattern can
+                // never match and the user likely meant -wholename. See issue #783.
+                // A pattern made up only of '/' (e.g. `-name /`) is left alone: `/`
+                // is a valid basename for the root entry, so warning would be a
+                // false alarm (GNU itself miscategorises this — bug #62227).
+                if args[i].contains('/') && args[i].chars().any(|c| c != '/') {
+                    writeln!(
+                        &mut stderr(),
+                        "find: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        args[i - 1]
+                    )
+                    .unwrap();
+                }
                 Some(NameMatcher::new(args[i], args[i - 1].starts_with("-i")).into_box())
             }
             Predicate::Path => {
@@ -879,6 +995,19 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 i += 1;
+                // GNU find warns when a -path/-wholename pattern ends with '/':
+                // a trailing separator can never match a real path. See issue #783.
+                // As with -name, a pattern of only '/' is exempt: `-path /` can
+                // legitimately match the root entry.
+                if args[i].ends_with('/') && args[i].chars().any(|c| c != '/') {
+                    writeln!(
+                        &mut stderr(),
+                        "find: warning: {} {} will not match anything because it ends with /.",
+                        args[i - 1],
+                        args[i]
+                    )
+                    .unwrap();
+                }
                 Some(PathMatcher::new(args[i], args[i - 1].starts_with("-i")).into_box())
             }
             Predicate::Readable => Some(AccessMatcher::Readable.into_box()),
@@ -943,7 +1072,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(FileTimeMatcher::new(file_time_type, days, config.today_start).into_box())
             }
@@ -951,7 +1080,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let minutes = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let minutes = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(
                     FileAgeRangeMatcher::new(file_time_type, minutes, config.today_start)
@@ -962,7 +1091,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(UsedMatcher::new(days).into_box())
             }
@@ -1064,7 +1193,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(InodeMatcher::new(inum).into_box())
             }
@@ -1079,7 +1208,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(LinksMatcher::new(inum).into_box())
             }
@@ -1120,7 +1249,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let uid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let uid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(UserMatcher::from_comparable(uid).into_box())
             }
@@ -1151,7 +1280,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let gid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let gid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(GroupMatcher::from_comparable(gid).into_box())
             }
@@ -1285,18 +1414,20 @@ fn build_matcher_tree(
                 Some(TrueMatcher.into_box())
             }
             Predicate::Depth => {
-                // TODO add warning if it appears after actual testing criterion
                 config.depth_first = true;
                 config.explicit_depth = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Mount => {
-                // TODO add warning if it appears after actual testing criterion
+                config.same_file_system = true;
+                config.skip_mount_points = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::Xdev => {
                 config.same_file_system = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Sorted => {
-                // TODO add warning if it appears after actual testing criterion
                 config.sorted_output = true;
                 Some(TrueMatcher.into_box())
             }
@@ -1323,6 +1454,14 @@ fn build_matcher_tree(
             Predicate::Version => {
                 config.version_requested = true;
                 None
+            }
+            Predicate::Warn => {
+                config.warnings_enabled = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::NoWarn => {
+                config.warnings_enabled = false;
+                Some(TrueMatcher.into_box())
             }
             Predicate::Files0From => {
                 if i >= args.len() - 1 {
@@ -1394,6 +1533,9 @@ fn build_matcher_tree(
             } else {
                 top_level_matcher.new_and_condition(submatcher);
             }
+        }
+        if is_testing_criterion(predicate) {
+            config.last_non_option = Some(argument.to_string());
         }
     }
     if let Some(open_bracket_index) = open_bracket {
@@ -2282,6 +2424,39 @@ mod tests {
             convert_arg_to_comparable_value("test", "++10").unwrap(),
             ComparableValue::MoreThan(10),
         );
+    }
+
+    #[test]
+    fn convert_time_arg_test() {
+        for (arg, shown) in [
+            ("nan", "nan"),
+            ("NaN", "NaN"),
+            ("-nan", "nan"),
+            ("+NAN", "NAN"),
+            // Two signs: one for the comparison, one on the value.
+            ("--nan", "nan"),
+            ("+-NaN", "NaN"),
+        ] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("invalid not-a-number argument: `{shown}'"),
+                "{arg}"
+            );
+        }
+        // Three signs is too many, like `---1`: a plain invalid argument.
+        for arg in ["---nan", "+--nan", "nana", "na", "inf"] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert!(!e.to_string().contains("not-a-number"), "{arg}: {e}");
+        }
+        assert!(matches!(
+            convert_time_arg("-mtime", "+-3"),
+            Ok(ComparableValue::MoreThan(3))
+        ));
+        assert!(matches!(
+            convert_time_arg("-mtime", "1"),
+            Ok(ComparableValue::EqualTo(1))
+        ));
     }
 
     #[test]
