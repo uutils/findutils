@@ -201,10 +201,7 @@ impl Files0Paths {
     /// Open the source named by `-files0-from`; `-` means standard input.
     fn open(name: &str) -> Result<Self, Box<dyn Error>> {
         let (reader, source): (Box<dyn BufRead>, _) = if name == "-" {
-            (
-                Box::new(BufReader::new(io::stdin())),
-                "(standard input)".to_string(),
-            )
+            (Box::new(io::stdin().lock()), "(standard input)".to_string())
         } else {
             let file = std::fs::File::open(name)
                 .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
