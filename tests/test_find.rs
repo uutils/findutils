@@ -105,6 +105,36 @@ fn two_matchers_one_matches() {
 }
 
 #[test]
+fn warns_when_global_option_follows_test() {
+    ucmd()
+        .args(&["-warn", "-type", "d", "-maxdepth", "0"])
+        .succeeds()
+        .stdout_is(".\n")
+        .stderr_is(
+            "find: warning: you have specified the global option -maxdepth after the argument \
+             -type, but global options are not positional, i.e., -maxdepth affects tests \
+             specified before it as well as those specified after it.  Please specify global \
+             options before other arguments.\n",
+        );
+
+    ucmd()
+        .args(&["-warn", "-type", "d", "-nowarn", "-maxdepth", "0"])
+        .succeeds()
+        .stdout_only(".\n")
+        .no_stderr();
+}
+
+#[test]
+fn does_not_warn_for_help_or_version_after_test() {
+    for option in ["-help", "--help", "-version", "--version"] {
+        ucmd()
+            .args(&["-warn", "-type", "d", option])
+            .succeeds()
+            .no_stderr();
+    }
+}
+
+#[test]
 fn multiple_matcher_success() {
     ucmd()
         .args(&["-type", "f,d,l", "-name", "abbbc"])
@@ -161,6 +191,47 @@ fn size_rejects_non_numeric_prefix() {
     }
     for good in ["5c", "+5c", "-5c", "++5c", "-+5c"] {
         ucmd().args(&["./test_data", "-size", good]).succeeds();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn non_numeric_argument_is_reported() {
+    for option in ["-inum", "-links", "-uid", "-gid"] {
+        for bad in ["12z", "", "+", "+-1", "--1", "+++1"] {
+            ucmd()
+                .args(&["./test_data/simple", option, bad])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_is(format!("find: non-numeric argument to {option}: '{bad}'\n"));
+        }
+        for good in ["1", "+1", "-1", "++1", "-+1"] {
+            ucmd()
+                .args(&["./test_data/simple", option, good])
+                .succeeds()
+                .no_stderr();
+        }
+    }
+    // The time options do accept a second '-'.
+    ucmd()
+        .args(&["./test_data/simple", "-mtime", "+-3"])
+        .succeeds()
+        .no_stderr();
+}
+
+#[test]
+fn nan_time_argument_is_reported() {
+    // GNU find has its own message for a NaN, and does not repeat the sign.
+    for option in [
+        "-amin", "-cmin", "-mmin", "-atime", "-ctime", "-mtime", "-used",
+    ] {
+        for (arg, shown) in [("nan", "nan"), ("-NaN", "NaN"), ("--nan", "nan")] {
+            ucmd()
+                .args(&["./test_data/simple", option, arg])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_contains(format!("invalid not-a-number argument: `{shown}'"));
+        }
     }
 }
 
@@ -245,6 +316,52 @@ fn expression_diagnostics_do_not_guess_at_two_letter_arguments() {
 
     assert!(output.starts_with(&format!("{REPORT_PROGRAM}: unknown predicate `-H'\n")));
     assert!(!output.contains("did you mean"));
+}
+
+#[test]
+fn exec_plus_placeholder_errors() {
+    ucmd()
+        .args(&["-exec", "echo", "{}", "{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: Only one instance of {} is supported with -exec ... +\n");
+
+    ucmd()
+        .args(&["-exec", "echo", "a{}b", "{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: Only one instance of {} is supported with -exec ... +\n");
+
+    ucmd()
+        .args(&["-execdir", "echo", "{}", "{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: Only one instance of {} is supported with -execdir ... +\n");
+}
+
+#[test]
+fn exec_plus_after_embedded_placeholder_is_an_argument() {
+    // Like GNU find 4.11, a '+' only ends the command right after '{}'.
+    ucmd()
+        .args(&[
+            "test_data/simple",
+            "-maxdepth",
+            "0",
+            "-exec",
+            "echo",
+            "x{}",
+            "+",
+            ";",
+        ])
+        .succeeds()
+        .stdout_is("xtest_data/simple +\n")
+        .no_stderr();
+
+    ucmd()
+        .args(&["-exec", "echo", "x{}", "+"])
+        .fails()
+        .no_stdout()
+        .stderr_is("find: missing argument to `-exec'\n");
 }
 
 #[test]
@@ -379,6 +496,17 @@ fn files0_pipe_basic() {
 }
 
 #[test]
+fn binary_operator_right_after_and_fails() {
+    ucmd()
+        .args(&["-true", "-a", "-o", "-true"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(
+            "invalid expression; you have used a binary operator '-o' with nothing before it.",
+        );
+}
+
+#[test]
 fn files0_pipe_double_nul() {
     ucmd()
         .pipe_in(b"./test_data/simple\0\0./test_data/links" as &[u8])
@@ -502,6 +630,56 @@ fn files0_file_with_ok_is_allowed() {
         .stderr_contains("< echo ... ./test_data/simple > ?");
 }
 
+#[test]
+#[cfg(unix)]
+fn execdir_starting_points() {
+    let command = common::test_helpers::path_to_testing_commandline();
+    let data = fs::canonicalize("test_data").unwrap();
+    let simple = data.join("simple");
+    for (path, directory, argument) in [
+        ("/", Path::new("/"), "/"),
+        ("///", Path::new("/"), "/"),
+        ("test_data/simple///", &data, "./simple/"),
+        ("test_data/simple/.", &simple, "./."),
+        ("test_data/simple/..", &simple, "./.."),
+    ] {
+        for end in ["+", ";"] {
+            ucmd()
+                .args(&[path, "-maxdepth", "0", "-execdir", &command, "-", "{}", end])
+                .succeeds()
+                .no_stderr()
+                .stdout_is(format!("cwd={}\nargs=\n{argument}\n", directory.display()));
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn execdir_batches_starting_point_separately_from_children() {
+    for (order, expected) in [
+        (&[][..], "./.\n./abbbc ./subdir\n"),
+        (&["-depth"][..], "./abbbc ./subdir\n./.\n"),
+    ] {
+        ucmd()
+            .args(&["test_data/simple/.", "-maxdepth", "1", "-sorted"])
+            .args(order)
+            .args(&["-execdir", "echo", "{}", "+"])
+            .succeeds()
+            .no_stderr()
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn execdir_root_failure_survives_quit() {
+    ucmd()
+        .args(&["/", "-maxdepth", "0"])
+        .args(&["-execdir", "false", "{}", "+", "-quit"])
+        .fails_with_code(1)
+        .no_output();
+}
+
 /// -execdir/-okdir chdir into the directory being scanned, so a relative $PATH
 /// entry would resolve there; GNU find refuses to run at all.
 #[cfg(unix)]
@@ -542,9 +720,12 @@ fn files0_no_file() {
     {
         ucmd()
             .args(&["-files0-from", "xyz.nonexistentFile"])
-            .fails()
-            .stderr_contains("No such file or directory")
-            .no_stdout();
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(
+                "find: cannot open 'xyz.nonexistentFile' for reading: \
+                 No such file or directory\n",
+            );
     }
     #[cfg(windows)]
     {
@@ -554,6 +735,25 @@ fn files0_no_file() {
             .stderr_contains("The system cannot find the file specified.")
             .no_stdout();
     }
+}
+
+/// A directory can be opened but not read, so the error only shows up once the
+/// starting points are being read.
+#[test]
+#[cfg(unix)]
+fn files0_read_error_names_the_file() {
+    ucmd()
+        .args(&["-files0-from", "./test_data"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: './test_data': read error: Is a directory\n");
+
+    ucmd()
+        .args(&["-files0-from", "-"])
+        .set_stdin(File::open("./test_data").expect("opened directory"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: '(standard input)': read error: Is a directory\n");
 }
 
 #[test]
@@ -1013,6 +1213,39 @@ fn empty_files() {
         )));
 }
 
+#[test]
+#[cfg(unix)]
+fn empty_reports_unreadable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_empty_").tempdir().unwrap();
+    let dir = temp_dir.path().join("unreadable");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    // root can still read the directory
+    if fs::read_dir(&dir).is_err() {
+        let dir_path = dir.to_str().unwrap();
+        // Like GNU find, -empty is false for a directory it cannot read,
+        // and the error is reported and makes find exit with status 1.
+        ucmd()
+            .args(&[dir_path, "-maxdepth", "0", "-not", "-empty"])
+            .fails_with_code(1)
+            .stdout_is(format!("{dir_path}\n"))
+            .stderr_is(format!("{PROGRAM}: '{dir_path}': Permission denied\n"));
+        // Without -maxdepth 0, both -empty and the directory walk report
+        // the error, so GNU find prints it twice.
+        ucmd()
+            .args(&[dir_path, "-empty"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!(
+                "{PROGRAM}: '{dir_path}': Permission denied\n\
+                 {PROGRAM}: '{dir_path}': Permission denied\n"
+            ));
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Creates the links under test_data/links that the -printf tests read.
 fn create_printf_links() {
     #[cfg(unix)]
@@ -1373,7 +1606,7 @@ fn find_newermt_uses_local_time() {
             .succeeds();
         let mut names: Vec<_> = result.stdout_str().lines().collect();
         names.sort_unstable();
-        assert_eq!(names.join("\n") + "\n", expected, "TZ={tz}");
+        assert_eq!(format!("{}\n", names.join("\n")), expected, "TZ={tz}");
     }
 }
 
@@ -1597,6 +1830,34 @@ fn find_perm_plus_octal_is_rejected() {
 
 #[cfg(unix)]
 #[test]
+fn find_perm_slash_zero_warns() {
+    // GNU find warns that `-perm /000` matches everything (and still does).
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-perm", "/000"])
+        .succeeds()
+        .stdout_is("test_data/simple\n")
+        .stderr_contains(
+            "warning: you have specified a mode pattern /000 (which is equivalent to /000)",
+        );
+    // Symbolic modes that clear every bit are the same pattern: GNU find
+    // names the pattern as written.
+    for pattern in ["/a-rwx", "/u="] {
+        ucmd()
+            .args(&["test_data/simple", "-maxdepth", "0", "-perm", pattern])
+            .succeeds()
+            .stdout_is("test_data/simple\n")
+            .stderr_contains(format!(
+                "warning: you have specified a mode pattern {pattern} (which is equivalent to /000)"
+            ));
+    }
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-perm", "/222"])
+        .succeeds()
+        .no_stderr();
+}
+
+#[cfg(unix)]
+#[test]
 fn find_inum() {
     use std::os::unix::fs::MetadataExt;
 
@@ -1716,7 +1977,6 @@ fn find_links() {
 #[test]
 fn find_mount_xdev() {
     // Make sure that -mount/-xdev doesn't prune unexpectedly.
-    // TODO: Test with a mount point in the search.
     ucmd()
         .args(&["test_data", "-mount"])
         .succeeds()
@@ -1728,6 +1988,68 @@ fn find_mount_xdev() {
         .succeeds()
         .no_stderr()
         .stdout_contains("abbbc");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mount_skips_mount_points_but_xdev_does_not() {
+    // Assumes /proc is mounted, as on any usual Linux system.
+    let find_proc = |args: &[&str]| {
+        ucmd()
+            .args(args)
+            .args(&["-maxdepth", "1", "-name", "proc"])
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_string()
+    };
+
+    assert_eq!(find_proc(&["/", "-xdev"]), "/proc\n");
+    for args in [
+        &["/", "-mount"][..],
+        // -mount wins over -xdev in either order.
+        &["/", "-mount", "-xdev"],
+        &["/", "-xdev", "-mount"],
+        &["/", "-depth", "-mount"],
+        // The starting point's device counts even when it is not visited.
+        &["/", "-mindepth", "1", "-mount"],
+    ] {
+        assert_eq!(find_proc(args), "", "{args:?}");
+    }
+
+    // Both are global options, so both warn when they follow a test.
+    for option in ["-mount", "-xdev"] {
+        ucmd()
+            .args(&["test_data", "-warn", "-name", "none", option])
+            .succeeds()
+            .stderr_contains(format!("the global option {option} after"));
+    }
+
+    // Skipping a mount point does not skip its siblings.
+    ucmd()
+        .args(&["/", "-maxdepth", "1", "-sorted", "-mount", "-name", "usr"])
+        .succeeds()
+        .stdout_only("/usr\n");
+
+    // A starting point is visited even when it is a mount point.
+    ucmd()
+        .args(&["/proc", "-maxdepth", "0", "-mount"])
+        .succeeds()
+        .stdout_only("/proc\n");
+
+    // With -L, a link to a file on another device is skipped too.
+    let temp_dir = Builder::new().prefix("find_mount").tempdir().unwrap();
+    let link = temp_dir.path().join("link");
+    symlink("/proc/version", &link).unwrap();
+    let dir = temp_dir.path().to_str().unwrap();
+    ucmd()
+        .args(&[dir, "-mount", "-name", "link"])
+        .succeeds()
+        .stdout_only(format!("{}\n", link.display()));
+    ucmd()
+        .args(&["-L", dir, "-mount", "-name", "link"])
+        .succeeds()
+        .no_output();
 }
 
 #[test]
@@ -2041,11 +2363,33 @@ fn find_fs() {
 
 #[test]
 fn find_newer_missing_reference_names_it() {
-    for predicate in ["-newer", "-anewer", "-cnewer", "-newermc"] {
-        ucmd()
+    for predicate in ["-newer", "-anewer", "-cnewer", "-newermc", "-samefile"] {
+        let result = ucmd()
             .args(&["test_data/simple", predicate, "test_data/no_such_file"])
+            .fails_with_code(1);
+        result
+            .no_stdout()
+            .stderr_contains("find: 'test_data/no_such_file': ");
+        #[cfg(unix)]
+        result.stderr_is("find: 'test_data/no_such_file': No such file or directory\n");
+    }
+}
+
+#[test]
+fn find_output_file_error_names_it() {
+    for action in [
+        &["-fprint"][..],
+        &["-fprint0"],
+        &["-fls"],
+        &["-fprintf", "%p\\n"],
+    ] {
+        let mut args = vec!["test_data/simple", action[0], "test_data/no_such_dir/out"];
+        args.extend_from_slice(&action[1..]);
+        ucmd()
+            .args(&args)
             .fails_with_code(1)
-            .stderr_contains("find: test_data/no_such_file: ");
+            .stderr_contains("find: 'test_data/no_such_dir/out': ")
+            .no_stdout();
     }
 }
 
@@ -2576,6 +2920,45 @@ fn find_used() {
         .stderr_contains("argument to -used, but got `x'");
 }
 
+// A new file is accessed at the instant its status changed. GNU find counts
+// that as the first day after the change.
+#[cfg(unix)]
+#[test]
+fn find_used_new_file() {
+    let temp_dir = Builder::new().prefix("find_used_new").tempdir().unwrap();
+    let file = temp_dir.path().join("f");
+    File::create(&file).unwrap();
+    let meta = std::fs::metadata(&file).unwrap();
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.atime(), meta.atime_nsec()) != (meta.ctime(), meta.ctime_nsec()) {
+            return;
+        }
+    }
+    let file = file.to_str().unwrap();
+
+    for (arg, expected) in [
+        ("1", true),
+        ("-1", true),
+        ("-2", true),
+        ("0", false),
+        ("-0", false),
+        ("+0", false),
+        ("2", false),
+    ] {
+        let out = if expected {
+            format!("{file}\n")
+        } else {
+            String::new()
+        };
+        ucmd()
+            .args(&[file, "-used", arg])
+            .succeeds()
+            .no_stderr()
+            .stdout_only(out);
+    }
+}
+
 #[test]
 fn find_fprintf_missing_arguments() {
     // Regression test: `-fprintf` with no file/format argument must report a
@@ -2597,6 +2980,80 @@ fn find_ls() {
         .args(&["./test_data/simple/subdir", "-ls"])
         .succeeds()
         .no_stderr();
+}
+
+#[test]
+#[cfg(unix)] // -exec rm removes the file between the walk and -ls
+fn find_ls_reports_entry_that_cannot_be_stat() {
+    // -ls used to panic when the entry could no longer be stat'ed (here: a
+    // file removed by an earlier predicate). GNU find prints one diagnostic
+    // per entry, sets the exit status to 1 and carries on with the rest.
+    let temp_dir = Builder::new().prefix("find_ls_gone_").tempdir().unwrap();
+    let a = temp_dir.path().join("a");
+    let b = temp_dir.path().join("b");
+    File::create(&a).expect("create test file a");
+    File::create(&b).expect("create test file b");
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-type", "f", "-exec", "rm", "{}", ";", "-ls"])
+        .fails()
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            a.display()
+        ))
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            b.display()
+        ))
+        .stdout_is("");
+}
+
+#[test]
+#[cfg(unix)] // -exec rm removes the file between the walk and -ls
+fn find_ls_silent_on_vanished_entry_with_ignore_readdir_race() {
+    // The delete matcher already treats a file that vanished since the
+    // directory read as ignorable under -ignore_readdir_race; -ls now does
+    // the same. The starting point itself (depth 0) is never a race victim
+    // and stays reported.
+    let temp_dir = Builder::new().prefix("find_ls_race_").tempdir().unwrap();
+    let a = temp_dir.path().join("a");
+    File::create(&a).expect("create test file a");
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&[
+            "-ignore_readdir_race",
+            "-type",
+            "f",
+            "-exec",
+            "rm",
+            "{}",
+            ";",
+            "-ls",
+        ])
+        .succeeds()
+        .stderr_is("")
+        .stdout_is("");
+}
+
+#[test]
+#[cfg(unix)] // the missing starting point only exists as a path
+fn find_ls_reports_missing_start_point_with_ignore_readdir_race() {
+    // A missing starting point is a stat failure at depth 0, not a race
+    // against the directory read, so -ignore_readdir_race does not silence
+    // it: the diagnostic names the start point, which the stat error itself
+    // does not carry.
+    let temp_dir = Builder::new().prefix("find_ls_start_").tempdir().unwrap();
+    let missing = temp_dir.path().join("gone");
+    ucmd()
+        .arg(&missing)
+        .arg("-ignore_readdir_race")
+        .arg("-ls")
+        .fails()
+        .stderr_contains(format!(
+            "find: '{}': No such file or directory",
+            missing.display()
+        ))
+        .stdout_is("");
 }
 
 #[test]
@@ -2724,6 +3181,31 @@ fn find_ls_shows_allocated_blocks_and_link_target() {
         .args(&[temp_dir.path().join("link").to_str().unwrap(), "-ls"])
         .succeeds()
         .stdout_contains(" -> sparse\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn find_ls_inode_column_is_right_aligned() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = Builder::new().prefix("find_ls_inode").tempdir().unwrap();
+    let file = temp_dir.path().join("plain");
+    File::create(&file).unwrap();
+
+    let metadata = fs::metadata(&file).unwrap();
+    // the inode number fills 9 columns, right-aligned, and starts the line
+    let expected = format!(
+        "{:>9} {:>6} ",
+        metadata.ino(),
+        metadata.blocks().div_ceil(2)
+    );
+
+    let result = ucmd().args(&[file.to_str().unwrap(), "-ls"]).succeeds();
+    assert!(
+        result.stdout_str().starts_with(&expected),
+        "{:?} does not start with {expected:?}",
+        result.stdout_str()
+    );
 }
 
 #[test]
@@ -3071,6 +3553,98 @@ fn find_exits_cleanly_on_broken_pipe() {
         !stderr.contains("panicked"),
         "find panicked instead of exiting cleanly on a broken pipe:\n{stderr}"
     );
+}
+
+// GNU find emits a warning when a -name/-iname pattern contains a directory
+// separator (it matches basenames only, so the pattern can never match) and
+// when a -path/-wholename pattern ends with '/'. find should warn on stderr
+// but still exit successfully. See issue #783.
+#[test]
+fn name_pattern_with_separator_warns() {
+    ucmd()
+        .args(&["-name", "a/b"])
+        .succeeds()
+        .stderr_contains("'-name' matches against basenames only")
+        .stderr_contains("directory separator ('/')")
+        .stderr_contains("Did you mean '-wholename'?");
+
+    ucmd()
+        .args(&["-iname", "a/b"])
+        .succeeds()
+        .stderr_contains("'-iname' matches against basenames only");
+}
+
+#[test]
+fn path_pattern_ending_with_separator_warns() {
+    ucmd()
+        .args(&["-path", "a/"])
+        .succeeds()
+        .stderr_contains("-path a/ will not match anything because it ends with /.");
+
+    ucmd()
+        .args(&["-wholename", "a/"])
+        .succeeds()
+        .stderr_contains("-wholename a/ will not match anything because it ends with /.");
+
+    ucmd()
+        .args(&["-ipath", "a/"])
+        .succeeds()
+        .stderr_contains("-ipath a/ will not match anything because it ends with /.");
+}
+
+#[test]
+fn name_pattern_without_separator_does_not_warn() {
+    ucmd().args(&["-name", "a.txt"]).succeeds().no_stderr();
+    ucmd().args(&["-path", "a.txt"]).succeeds().no_stderr();
+    ucmd().args(&["-wholename", "a.txt"]).succeeds().no_stderr();
+}
+
+// A pattern made up only of '/' (e.g. `-name /` or `-path /`) is a legitimate
+// way to match the root entry, so it must NOT trigger the separator warning
+// (GNU itself gets this wrong — bug #62227). Covers the existing `find_slashes`
+// behavior. Unix-only: `///` and `/` as starting points are root paths on Unix;
+// on Windows `///` is not a valid path (os error 161), so the case is exercised
+// only on Unix, matching the `find_slashes` test above.
+#[test]
+#[cfg(unix)]
+fn all_slash_pattern_does_not_warn() {
+    ucmd()
+        .args(&["///", "-maxdepth", "0", "-name", "/"])
+        .succeeds()
+        .no_stderr();
+    ucmd()
+        .args(&["/", "-maxdepth", "0", "-path", "/"])
+        .succeeds()
+        .no_stderr();
+}
+
+#[test]
+#[cfg(unix)]
+fn exec_reports_a_command_it_cannot_run_like_gnu() {
+    for action in ["-exec", "-execdir"] {
+        // -exec ... ; is false for the file, but find still exits with 0.
+        ucmd()
+            .args(&[
+                "./test_data/simple/abbbc",
+                action,
+                "xyz.nonexistentCommand",
+                ";",
+            ])
+            .succeeds()
+            .no_stdout()
+            .stderr_is("find: 'xyz.nonexistentCommand': No such file or directory\n");
+        ucmd()
+            .args(&[
+                "./test_data/simple/abbbc",
+                action,
+                "xyz.nonexistentCommand",
+                "{}",
+                "+",
+            ])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is("find: 'xyz.nonexistentCommand': No such file or directory\n");
+    }
 }
 
 #[test]

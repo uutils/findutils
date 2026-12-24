@@ -5,16 +5,24 @@
 // https://opensource.org/licenses/MIT.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     ffi::{OsStr, OsString},
     fmt::Display,
     fs,
     io::{self, BufRead, BufReader, Read},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Condvar, Mutex, MutexGuard, PoisonError,
+    },
+    thread::ScopedJoinHandle,
 };
 
 use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
+use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
 use uucore::error::strip_errno;
+use uucore::quoting_style::locale_aware_shell_escape;
 
 #[cfg(unix)]
 use argmax::Command as ExecCommand;
@@ -39,6 +47,16 @@ mod options {
     pub const REPLACE: &str = "replace";
     pub const REPLACE_I: &str = "replace-I";
     pub const VERBOSE: &str = "verbose";
+}
+
+/// Renders a command line the way -t prints it: words separated by spaces,
+/// each quoted only where a shell would need it.
+fn format_command_line(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(locale_aware_shell_escape)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 struct Options {
@@ -91,14 +109,14 @@ trait CommandSizeLimiter {
     fn is_complete(&self) -> bool {
         false
     }
-    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter>;
+    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter + Send + Sync>;
 }
 
 /// A pointer to the next limiter. A limiter should *always* call the cursor's
 /// `try_next` *before* updating its own state, to ensure that all other limiters
 /// are okay with the argument first.
 struct LimiterCursor<'collection> {
-    limiters: &'collection mut [Box<dyn CommandSizeLimiter>],
+    limiters: &'collection mut [Box<dyn CommandSizeLimiter + Send + Sync>],
 }
 
 impl LimiterCursor<'_> {
@@ -118,7 +136,7 @@ impl LimiterCursor<'_> {
 }
 
 struct LimiterCollection {
-    limiters: Vec<Box<dyn CommandSizeLimiter>>,
+    limiters: Vec<Box<dyn CommandSizeLimiter + Send + Sync>>,
 }
 
 impl LimiterCollection {
@@ -126,7 +144,7 @@ impl LimiterCollection {
         Self { limiters: vec![] }
     }
 
-    fn add(&mut self, limiter: impl CommandSizeLimiter + 'static) {
+    fn add(&mut self, limiter: impl CommandSizeLimiter + Send + Sync + 'static) {
         self.limiters.push(Box::new(limiter));
     }
 
@@ -265,7 +283,7 @@ impl CommandSizeLimiter for MaxCharsCommandSizeLimiter {
         }
     }
 
-    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter> {
+    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter + Send + Sync> {
         Box::new(self.clone())
     }
 }
@@ -305,7 +323,7 @@ impl CommandSizeLimiter for MaxArgsCommandSizeLimiter {
         }
     }
 
-    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter> {
+    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter + Send + Sync> {
         Box::new(self.clone())
     }
 
@@ -353,7 +371,7 @@ impl CommandSizeLimiter for MaxLinesCommandSizeLimiter {
         }
     }
 
-    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter> {
+    fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter + Send + Sync> {
         Box::new(self.clone())
     }
 
@@ -495,6 +513,79 @@ impl CommandBuilderOptions {
     }
 }
 
+/// Counts the commands that are starting or running, so that a command that
+/// cannot start because the system has no process to spare (`EAGAIN`) waits for
+/// another command to end and tries again, instead of failing.
+#[derive(Default)]
+struct RunningCommands {
+    state: Mutex<RunningState>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct RunningState {
+    /// Commands that are starting, running, or waiting to try again.
+    active: usize,
+    /// Commands waiting for another command to end before they try again.
+    waiting: usize,
+    /// Grows each time a command ends or gives up.
+    ended: u64,
+}
+
+impl RunningCommands {
+    fn lock(&self) -> MutexGuard<'_, RunningState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn status(&self, command: &mut ExecCommand) -> io::Result<ExitStatus> {
+        self.run(|| command.spawn(), |mut child| child.wait())
+    }
+
+    fn run<C, R>(
+        &self,
+        mut spawn: impl FnMut() -> io::Result<C>,
+        wait: impl FnOnce(C) -> io::Result<R>,
+    ) -> io::Result<R> {
+        let mut state = self.lock();
+        state.active += 1;
+        let result = loop {
+            let ended = state.ended;
+            drop(state);
+            let spawned = spawn();
+            state = self.lock();
+            match spawned {
+                Ok(child) => {
+                    drop(state);
+                    let result = wait(child);
+                    state = self.lock();
+                    break result;
+                }
+                // Try again at once if a command ended while we were spawning;
+                // otherwise only wait if another command can still end and
+                // wake us up.
+                Err(e)
+                    if e.kind() == io::ErrorKind::WouldBlock
+                        && (state.ended != ended || state.active > state.waiting + 1) =>
+                {
+                    state.waiting += 1;
+                    while state.ended == ended {
+                        state = self
+                            .ended
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    state.waiting -= 1;
+                }
+                Err(e) => break Err(e),
+            }
+        };
+        state.active -= 1;
+        state.ended += 1;
+        self.ended.notify_all();
+        result
+    }
+}
+
 struct CommandBuilder<'options> {
     options: &'options CommandBuilderOptions,
     command: Option<ExecCommand>,
@@ -550,7 +641,7 @@ impl CommandBuilder<'_> {
         self.limiters.is_complete()
     }
 
-    fn execute(self) -> Result<CommandResult, XargsError> {
+    fn execute(self, running: &RunningCommands) -> Result<CommandResult, XargsError> {
         let mut command = match self.command {
             Some(command) => command,
             None => self.options.command_for(self.replacement.as_deref())?,
@@ -560,12 +651,11 @@ impl CommandBuilder<'_> {
         }
 
         if self.options.verbose {
-            let command: &std::process::Command = &command;
-            eprintln!("{command:?}");
+            eprintln!("{}", format_command_line(&command));
         }
 
         let result = match &self.options.action {
-            ExecAction::Command(_) => match command.status() {
+            ExecAction::Command(_) => match running.status(&mut command) {
                 Ok(status) => {
                     if status.success() {
                         Ok(CommandResult::Success)
@@ -613,6 +703,13 @@ impl CommandBuilder<'_> {
 
 trait ArgumentReader {
     fn next(&mut self) -> io::Result<Option<Argument>>;
+
+    /// Number of bytes read from the underlying input but not yet consumed.
+    /// Only used on unix to seek stdin back when `-E` stops reading early.
+    #[cfg(unix)]
+    fn buffered_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// Buffer chunk size for reading input arguments (8 KiB accommodates `/dev/kmsg` max record length and matches `BufReader`'s default).
@@ -709,6 +806,11 @@ impl<R> ArgumentReader for WhitespaceDelimitedArgumentReader<R>
 where
     R: Read,
 {
+    #[cfg(unix)]
+    fn buffered_bytes(&self) -> usize {
+        self.pending.len()
+    }
+
     fn next(&mut self) -> io::Result<Option<Argument>> {
         enum Escape {
             Slash,
@@ -857,13 +959,13 @@ where
 }
 
 struct EofArgumentReader {
-    reader: Box<dyn ArgumentReader>,
+    reader: Box<dyn ArgumentReader + Send>,
     eof_delimiter: OsString,
     eof_found: bool,
 }
 
 impl EofArgumentReader {
-    fn new(reader: Box<dyn ArgumentReader>, eof_delimiter: &String) -> Self {
+    fn new(reader: Box<dyn ArgumentReader + Send>, eof_delimiter: &String) -> Self {
         Self {
             reader,
             eof_delimiter: eof_delimiter.into(),
@@ -873,6 +975,11 @@ impl EofArgumentReader {
 }
 
 impl ArgumentReader for EofArgumentReader {
+    #[cfg(unix)]
+    fn buffered_bytes(&self) -> usize {
+        self.reader.buffered_bytes()
+    }
+
     fn next(&mut self) -> io::Result<Option<Argument>> {
         Ok(if self.eof_found {
             None
@@ -939,6 +1046,8 @@ struct InputProcessOptions {
     max_args: Option<usize>,
     max_lines: Option<usize>,
     no_run_if_empty: bool,
+    /// Maximum number of commands run at once; `0` means as many as possible.
+    max_procs: usize,
 }
 
 impl InputProcessOptions {
@@ -947,81 +1056,310 @@ impl InputProcessOptions {
         max_args: Option<usize>,
         max_lines: Option<usize>,
         no_run_if_empty: bool,
+        max_procs: usize,
     ) -> Self {
         Self {
             exit_if_pass_char_limit,
             max_args,
             max_lines,
             no_run_if_empty,
+            max_procs,
         }
     }
 }
 
+/// Groups the input arguments into ready-to-run commands.
+///
+/// Errors are yielded in input order: when the input ends with an error, the
+/// command built so far is yielded first, if it should run, and the error
+/// right after it.
+struct CommandBatchIter<'a> {
+    builder_options: &'a CommandBuilderOptions,
+    args: &'a mut (dyn ArgumentReader + Send),
+    options: &'a InputProcessOptions,
+    /// Taken when the input ends.
+    current_builder: Option<CommandBuilder<'a>>,
+    have_pending_command: bool,
+    pending_error: Option<XargsError>,
+    done: bool,
+}
+
+impl<'a> CommandBatchIter<'a> {
+    fn new(
+        builder_options: &'a CommandBuilderOptions,
+        args: &'a mut (dyn ArgumentReader + Send),
+        options: &'a InputProcessOptions,
+    ) -> Result<Self, XargsError> {
+        Ok(Self {
+            current_builder: Some(CommandBuilder::new(builder_options)?),
+            builder_options,
+            args,
+            options,
+            have_pending_command: false,
+            pending_error: None,
+            done: false,
+        })
+    }
+
+    fn current_builder(&mut self) -> &mut CommandBuilder<'a> {
+        self.current_builder
+            .as_mut()
+            .expect("the builder is only taken when the input ends")
+    }
+
+    /// Ends the iteration: yields `last` if given, then `error` if given.
+    fn finish(
+        &mut self,
+        last: Option<CommandBuilder<'a>>,
+        error: Option<XargsError>,
+    ) -> Option<Result<CommandBuilder<'a>, XargsError>> {
+        self.done = true;
+        match last {
+            Some(builder) => {
+                self.pending_error = error;
+                Some(Ok(builder))
+            }
+            None => error.map(Err),
+        }
+    }
+}
+
+impl<'a> Iterator for CommandBatchIter<'a> {
+    type Item = Result<CommandBuilder<'a>, XargsError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(e) = self.pending_error.take() {
+            return Some(Err(e));
+        }
+        if self.done {
+            return None;
+        }
+        loop {
+            let arg = match self.args.next() {
+                Ok(Some(arg)) => arg,
+                Ok(None) => {
+                    let run = !self.options.no_run_if_empty || self.have_pending_command;
+                    let last = self.current_builder.take().filter(|_| run);
+                    return self.finish(last, None);
+                }
+                // An unmatched quote ends the input; the arguments already
+                // read are used up, and the half-read argument is dropped.
+                // With -x nothing starts after the bad quote, except a batch
+                // that is already complete: GNU starts a full batch as soon
+                // as it fills, before the quote.
+                Err(e) if is_unterminated_quote(&e) => {
+                    let run = self.have_pending_command
+                        && (!self.options.exit_if_pass_char_limit
+                            || self.current_builder().is_complete());
+                    let last = self.current_builder.take().filter(|_| run);
+                    return self.finish(last, Some(e.into()));
+                }
+                Err(e) => return self.finish(None, Some(e.into())),
+            };
+
+            if let Err(ExhaustedCommandSpace { arg, out_of_chars }) =
+                self.current_builder().add_arg(arg)
+            {
+                let mut next_builder = match CommandBuilder::new(self.builder_options) {
+                    Ok(builder) => builder,
+                    Err(e) => return self.finish(None, Some(e)),
+                };
+                let arg_fits = next_builder.add_arg(arg).is_ok();
+                // -x exits without running the pending command: with -L or -n
+                // once the command is too long, otherwise only if the argument alone does not fit.
+                if out_of_chars
+                    && self.options.exit_if_pass_char_limit
+                    && (!arg_fits
+                        || self.options.max_args.is_some()
+                        || self.options.max_lines.is_some())
+                {
+                    return self.finish(None, Some(XargsError::ArgumentTooLarge));
+                }
+                let ready = std::mem::replace(self.current_builder(), next_builder);
+                let ready = self.have_pending_command.then_some(ready);
+                if !arg_fits {
+                    return self.finish(ready, Some(XargsError::ArgumentTooLarge));
+                }
+                self.have_pending_command = true;
+                if ready.is_some() {
+                    return ready.map(Ok);
+                }
+                continue;
+            }
+
+            self.have_pending_command = true;
+        }
+    }
+}
+
+/// Runs one command in parallel mode.
+///
+/// Once any command fails in a way that aborts xargs (e.g. it exits with 255),
+/// `stop` is set and commands that have not started yet are skipped, so no new
+/// command is launched, as in GNU xargs.
+fn run_parallel_batch(
+    batch: Result<CommandBuilder<'_>, XargsError>,
+    stop: &AtomicBool,
+    running: &RunningCommands,
+) -> Result<CommandResult, XargsError> {
+    // An input error ends the batch iterator, so it doesn't need to stop the
+    // commands that were read before it.
+    let builder = batch?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(CommandResult::Success);
+    }
+    let result = builder.execute(running);
+    if result.is_err() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    result
+}
+
+fn combine_results(
+    first: Result<CommandResult, XargsError>,
+    second: Result<CommandResult, XargsError>,
+) -> Result<CommandResult, XargsError> {
+    let mut result = first?;
+    result.combine(second?);
+    Ok(result)
+}
+
 fn process_input(
     builder_options: &CommandBuilderOptions,
-    mut args: Box<dyn ArgumentReader>,
+    args: &mut (dyn ArgumentReader + Send),
     options: &InputProcessOptions,
 ) -> Result<CommandResult, XargsError> {
-    let mut current_builder = CommandBuilder::new(builder_options)?;
-    let mut have_pending_command = false;
-    let mut result = CommandResult::Success;
+    let batches = CommandBatchIter::new(builder_options, args, options)?;
 
-    // An unmatched quote ends the input; it is held until the arguments
-    // already read are used up, and the half-read argument is dropped.
-    let mut quote_error: Option<io::Error> = None;
+    match options.max_procs {
+        1 => {
+            let running = RunningCommands::default();
+            let mut result = CommandResult::Success;
+            for batch in batches {
+                result.combine(batch?.execute(&running)?);
+            }
+            Ok(result)
+        }
+        0 => process_input_unbounded(batches),
+        capacity => process_input_pooled(batches, capacity),
+    }
+}
 
-    loop {
-        let arg = match args.next() {
-            Ok(Some(arg)) => arg,
-            Ok(None) => break,
-            Err(e) if is_unterminated_quote(&e) => {
-                quote_error = Some(e);
+/// `-P N`: run up to `capacity` commands at once on a dedicated thread pool.
+/// Each worker blocks while its child runs, and `par_bridge` only pulls the
+/// next command when a worker is free, so input is read lazily.
+fn process_input_pooled(
+    batches: CommandBatchIter<'_>,
+    capacity: usize,
+) -> Result<CommandResult, XargsError> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(capacity)
+        .build()
+        .map_err(|e| format!("Failed to start {capacity} worker threads: {e}"))?;
+    let stop = AtomicBool::new(false);
+    let running = RunningCommands::default();
+
+    pool.install(|| {
+        batches
+            .take_while(|_| !stop.load(Ordering::Relaxed))
+            .par_bridge()
+            .map(|batch| run_parallel_batch(batch, &stop, &running))
+            .reduce(|| Ok(CommandResult::Success), combine_results)
+    })
+}
+
+type Worker<'scope> = ScopedJoinHandle<'scope, Result<CommandResult, XargsError>>;
+
+/// Joins the workers whose command has finished. If none has and `wait` is
+/// set, waits for the oldest one instead.
+fn join_workers(
+    workers: &mut VecDeque<Worker<'_>>,
+    result: &mut Result<CommandResult, XargsError>,
+    wait: bool,
+) {
+    let (finished, running) = std::mem::take(workers)
+        .into_iter()
+        .partition::<VecDeque<_>, _>(ScopedJoinHandle::is_finished);
+    *workers = running;
+    let mut finished = finished;
+    if finished.is_empty() && wait {
+        finished.extend(workers.pop_front());
+    }
+    for worker in finished {
+        let worker_result = worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let so_far = std::mem::replace(result, Ok(CommandResult::Success));
+        *result = combine_results(so_far, worker_result);
+    }
+}
+
+/// `-P 0`: run as many commands at once as possible, one thread per command.
+/// When no more threads can be started, waits for a command to finish and
+/// tries again.
+fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResult, XargsError> {
+    let stop = AtomicBool::new(false);
+    let running = RunningCommands::default();
+
+    std::thread::scope(|scope| {
+        let mut workers = VecDeque::new();
+        let mut result = Ok(CommandResult::Success);
+
+        for batch in batches {
+            if stop.load(Ordering::Relaxed) {
                 break;
             }
-            Err(e) => return Err(e.into()),
-        };
-
-        if let Err(ExhaustedCommandSpace { arg, out_of_chars }) = current_builder.add_arg(arg) {
-            let mut next_builder = CommandBuilder::new(builder_options)?;
-            let arg_fits = next_builder.add_arg(arg).is_ok();
-            // -x exits without running the pending command: with -L or -n
-            // once the command is too long, otherwise only if the argument alone does not fit.
-            if out_of_chars
-                && options.exit_if_pass_char_limit
-                && (!arg_fits || options.max_args.is_some() || options.max_lines.is_some())
-            {
-                return Err(XargsError::ArgumentTooLarge);
+            let builder = match batch {
+                Ok(builder) => builder,
+                Err(e) => {
+                    result = combine_results(result, Err(e));
+                    break;
+                }
+            };
+            // A finished thread keeps its resources until it is joined.
+            join_workers(&mut workers, &mut result, false);
+            // The command is sent once the thread runs, so that it is kept
+            // if the thread cannot be started.
+            let job = loop {
+                let (job, next_job) = mpsc::channel();
+                let stop = &stop;
+                let running = &running;
+                let spawned =
+                    std::thread::Builder::new().spawn_scoped(scope, move || {
+                        match next_job.recv() {
+                            Ok(builder) => run_parallel_batch(Ok(builder), stop, running),
+                            Err(_) => Ok(CommandResult::Success),
+                        }
+                    });
+                match spawned {
+                    Ok(worker) => {
+                        workers.push_back(worker);
+                        break Ok(job);
+                    }
+                    Err(e) if workers.is_empty() => break Err(e),
+                    Err(_) => join_workers(&mut workers, &mut result, true),
+                }
+            };
+            match job {
+                Ok(job) => {
+                    // The worker only stops receiving once it has the command.
+                    let _ = job.send(builder);
+                }
+                Err(e) => {
+                    result = combine_results(
+                        result,
+                        Err(XargsError::from(format!("Failed to start a thread: {e}"))),
+                    );
+                    break;
+                }
             }
-            if have_pending_command {
-                result.combine(current_builder.execute()?);
-            }
-
-            if !arg_fits {
-                return Err(XargsError::ArgumentTooLarge);
-            }
-            current_builder = next_builder;
         }
 
-        have_pending_command = true;
-    }
-
-    // With -x nothing starts after the bad quote, except a batch that is
-    // already complete: GNU starts a full batch as soon as it fills, before
-    // the quote.
-    let run_pending = if quote_error.is_some() {
-        have_pending_command && (!options.exit_if_pass_char_limit || current_builder.is_complete())
-    } else {
-        !options.no_run_if_empty || have_pending_command
-    };
-    if run_pending {
-        result.combine(current_builder.execute()?);
-    }
-
-    if let Some(e) = quote_error {
-        return Err(e.into());
-    }
-
-    Ok(result)
+        while !workers.is_empty() {
+            join_workers(&mut workers, &mut result, true);
+        }
+        result
+    })
 }
 
 fn parse_delimiter(s: &str) -> Result<u8, String> {
@@ -1191,6 +1529,21 @@ fn find_option(command: &clap::Command, is_option: impl Fn(&Arg) -> bool) -> Opt
         .find(|arg| is_option(arg))
 }
 
+/// Find the option of `command` whose long name is `name`, or, like GNU
+/// getopt_long, starts with `name` when no other long name does.
+fn find_long_option<'a>(command: &'a clap::Command, name: &str) -> Option<&'a Arg> {
+    if let Some(option) = find_option(command, |a| a.get_long() == Some(name)) {
+        return Some(option);
+    }
+    let mut prefixed = command
+        .get_arguments()
+        .filter(|arg| arg.get_long().is_some_and(|long| long.starts_with(name)));
+    match (prefixed.next(), prefixed.next()) {
+        (Some(option), None) => Some(option),
+        _ => None,
+    }
+}
+
 /// Whether `arg` needs a value (`Some(true)`), takes an optional one
 /// (`Some(false)`), or takes none (`None`). Its command must be built.
 fn value_required(arg: &Arg) -> Option<bool> {
@@ -1198,9 +1551,9 @@ fn value_required(arg: &Arg) -> Option<bool> {
     (range.max_values() > 0).then(|| range.min_values() > 0)
 }
 
-/// Rewrite `-eVALUE` to `-e=VALUE` for clap's `require_equals`.
-/// Stops at the command, like GNU getopt.
-fn attach_eof_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String> {
+/// Rewrite attached values like `-eVALUE` to `-e=VALUE` for options with
+/// clap's `require_equals`. Stops at the command, like GNU getopt.
+fn attach_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut rest = args.iter();
     if let Some(name) = rest.next() {
@@ -1215,8 +1568,7 @@ fn attach_eof_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String
         if let Some(long) = arg.strip_prefix("--") {
             out.push(arg.to_owned());
             next_is_value = !long.contains('=')
-                && find_option(command, |a| a.get_long() == Some(long)).and_then(value_required)
-                    == Some(true);
+                && find_long_option(command, long).and_then(value_required) == Some(true);
         } else {
             // A cluster of short options, for example `-tn1` or `-tecd`.
             let cluster = &arg[1..];
@@ -1230,7 +1582,7 @@ fn attach_eof_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String
                     None => continue,
                     Some(true) => next_is_value = value.is_empty(),
                     Some(false) => {
-                        if option.get_id() == options::EOF_E && !value.is_empty() {
+                        if option.is_require_equals_set() && !value.is_empty() {
                             rewritten = Some((&cluster[..i], c, value));
                         }
                     }
@@ -1261,6 +1613,7 @@ fn xargs_command() -> clap::Command {
     clap::Command::new("xargs")
         .version(crate_version!())
         .args_override_self(true)
+        .infer_long_args(true)
         .about("Run commands using arguments derived from standard input")
         .arg(
             Arg::new(options::COMMAND)
@@ -1320,9 +1673,13 @@ fn xargs_command() -> clap::Command {
             Arg::new(options::MAX_LINES_L)
                 .short('l')
                 .num_args(0..=1)
+                // Like GNU getopt, only an attached value (`-l2`) is the
+                // option's: in `xargs -l echo`, echo is the command.
+                .require_equals(true)
                 // Without a value the option still needs an index to be ordered
                 // against -L, -n and -I.
                 .default_missing_value("1")
+                .require_equals(true)
                 .help(
                     "Equivalent to -L, but with a default value of 1 if max-lines \
                     is unspecified",
@@ -1335,8 +1692,9 @@ fn xargs_command() -> clap::Command {
                 .short('P')
                 .long(options::MAX_PROCS)
                 .allow_hyphen_values(true)
-                .help("Run up to this many commands in parallel [NOT IMPLEMENTED]")
-                .value_parser(clap::value_parser!(usize)),
+                .help("Run up to this many commands in parallel (0: as many as possible)")
+                .value_parser(clap::value_parser!(usize))
+                .default_value("1"),
         )
         .arg(
             Arg::new(options::NO_RUN_IF_EMPTY)
@@ -1424,7 +1782,7 @@ fn xargs_command() -> clap::Command {
 fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
     let mut command = xargs_command();
     command.build();
-    let args = attach_eof_short_equals(&command, args);
+    let args = attach_short_equals(&command, args);
     let matches = command.try_get_matches_from(args);
 
     let matches = match matches {
@@ -1492,7 +1850,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
     builder_options.verbose = options.verbose;
     builder_options.close_stdin = options.arg_file.is_none();
 
-    let args_file: Box<dyn Read> = if let Some(path) = &options.arg_file {
+    let args_file: Box<dyn Read + Send> = if let Some(path) = &options.arg_file {
         Box::new(
             fs::File::open(path)
                 .map_err(|e| format!("Failed to open {path}: {}", strip_errno(&e)))?,
@@ -1501,7 +1859,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         Box::new(io::stdin())
     };
 
-    let mut args: Box<dyn ArgumentReader> = if let Some(delimiter) = options.delimiter {
+    let mut args: Box<dyn ArgumentReader + Send> = if let Some(delimiter) = options.delimiter {
         Box::new(ByteDelimitedArgumentReader::new(args_file, delimiter))
     } else if options.replace.is_some() {
         Box::new(WhitespaceDelimitedArgumentReader::whole_lines(args_file))
@@ -1513,16 +1871,31 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         args = Box::new(EofArgumentReader::new(args, &eof_delimiter));
     }
 
+    let max_procs = *matches
+        .get_one::<usize>(options::MAX_PROCS)
+        .expect("-P has a default value");
+
     let result = process_input(
         &builder_options,
-        args,
+        &mut *args,
         &InputProcessOptions::new(
             options.exit_if_pass_char_limit,
             options.max_args,
             options.max_lines,
             options.no_run_if_empty || options.replace.is_some(),
+            max_procs,
         ),
     )?;
+
+    #[cfg(unix)]
+    if options.arg_file.is_none() {
+        let pending = args.buffered_bytes();
+        if pending > 0 {
+            use nix::unistd::{lseek, Whence};
+            let _ = lseek(io::stdin(), -(pending as i64), Whence::SeekCur);
+        }
+    }
+
     Ok(result)
 }
 
@@ -1555,16 +1928,32 @@ mod tests {
     fn rewrite(args: &[&str]) -> Vec<String> {
         let mut command = xargs_command();
         command.build();
-        attach_eof_short_equals(&command, args)
+        attach_short_equals(&command, args)
     }
 
     #[test]
-    fn attach_eof_short_equals_rewrites_attached_values() {
+    fn format_command_line_quotes_only_where_needed() {
+        let mut command = std::process::Command::new("echo");
+        command
+            .args(["plain", "a b", "it's", ""])
+            .env("VAR", "value");
+        assert_eq!(
+            format_command_line(&command),
+            "echo plain 'a b' \"it's\" ''"
+        );
+    }
+
+    #[test]
+    fn attach_short_equals_rewrites_attached_values() {
         assert_eq!(rewrite(&["xargs", "-ecd"]), ["xargs", "-e=cd"]);
         assert_eq!(rewrite(&["xargs", "-e=cd"]), ["xargs", "-e==cd"]);
         assert_eq!(rewrite(&["xargs", "-e-end"]), ["xargs", "-e=-end"]);
         assert_eq!(rewrite(&["xargs", "-tecd"]), ["xargs", "-t", "-e=cd"]);
         assert_eq!(rewrite(&["xargs", "-e"]), ["xargs", "-e"]);
+        assert_eq!(rewrite(&["xargs", "-i_"]), ["xargs", "-i=_"]);
+        assert_eq!(rewrite(&["xargs", "-i={}"]), ["xargs", "-i=={}"]);
+        assert_eq!(rewrite(&["xargs", "-ti_"]), ["xargs", "-t", "-i=_"]);
+        assert_eq!(rewrite(&["xargs", "-i"]), ["xargs", "-i"]);
         assert_eq!(rewrite(&["xargs", "-E", "-end"]), ["xargs", "-E", "-end"]);
         assert_eq!(rewrite(&["xargs", "--eof", "cd"]), ["xargs", "--eof", "cd"]);
         assert_eq!(rewrite(&["xargs", "-n", "-ecd"]), ["xargs", "-n", "-ecd"]);
@@ -1572,11 +1961,29 @@ mod tests {
             rewrite(&["xargs", "--arg-file", "-e-file"]),
             ["xargs", "--arg-file", "-e-file"]
         );
+        assert_eq!(
+            rewrite(&["xargs", "--arg-f", "-e-file"]),
+            ["xargs", "--arg-f", "-e-file"]
+        );
         assert_eq!(rewrite(&["xargs", "--", "-ecd"]), ["xargs", "--", "-ecd"]);
     }
 
     #[test]
-    fn attach_eof_short_equals_stops_at_the_command() {
+    fn attach_short_equals_rewrites_attached_max_lines() {
+        assert_eq!(
+            rewrite(&["xargs", "-l2", "echo"]),
+            ["xargs", "-l=2", "echo"]
+        );
+        assert_eq!(rewrite(&["xargs", "-tl2"]), ["xargs", "-t", "-l=2"]);
+        assert_eq!(rewrite(&["xargs", "-0l2"]), ["xargs", "-0", "-l=2"]);
+        assert_eq!(rewrite(&["xargs", "-l", "echo"]), ["xargs", "-l", "echo"]);
+        assert_eq!(rewrite(&["xargs", "-lt"]), ["xargs", "-l=t"]);
+        assert_eq!(rewrite(&["xargs", "-n", "-l2"]), ["xargs", "-n", "-l2"]);
+        assert_eq!(rewrite(&["xargs", "echo", "-l2"]), ["xargs", "echo", "-l2"]);
+    }
+
+    #[test]
+    fn attach_short_equals_stops_at_the_command() {
         assert_eq!(rewrite(&["xargs", "echo", "-en"]), ["xargs", "echo", "-en"]);
         assert_eq!(
             rewrite(&["xargs", "-t", "grep", "-efoo"]),
@@ -1628,7 +2035,7 @@ mod tests {
             })
         }
 
-        fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter> {
+        fn dyn_clone(&self) -> Box<dyn CommandSizeLimiter + Send + Sync> {
             Box::new(self.clone())
         }
     }
@@ -1716,7 +2123,8 @@ mod tests {
 
     #[test]
     fn test_chars_limiter_asks_cursor() {
-        let mut rejects: [Box<dyn CommandSizeLimiter>; 1] = [Box::new(AlwaysRejectLimiter)];
+        let mut rejects: [Box<dyn CommandSizeLimiter + Send + Sync>; 1] =
+            [Box::new(AlwaysRejectLimiter)];
         let reject_cursor = LimiterCursor {
             limiters: &mut rejects,
         };
@@ -1754,7 +2162,8 @@ mod tests {
 
     #[test]
     fn test_args_limiter_asks_cursor() {
-        let mut rejects: [Box<dyn CommandSizeLimiter>; 1] = [Box::new(AlwaysRejectLimiter)];
+        let mut rejects: [Box<dyn CommandSizeLimiter + Send + Sync>; 1] =
+            [Box::new(AlwaysRejectLimiter)];
         let reject_cursor = LimiterCursor {
             limiters: &mut rejects,
         };
@@ -1800,7 +2209,8 @@ mod tests {
 
     #[test]
     fn test_lines_limiter_asks_cursor() {
-        let mut rejects: [Box<dyn CommandSizeLimiter>; 1] = [Box::new(AlwaysRejectLimiter)];
+        let mut rejects: [Box<dyn CommandSizeLimiter + Send + Sync>; 1] =
+            [Box::new(AlwaysRejectLimiter)];
         let reject_cursor = LimiterCursor {
             limiters: &mut rejects,
         };
@@ -2049,5 +2459,95 @@ mod tests {
         assert!(parse_delimiter("\\x").is_err());
         assert!(parse_delimiter("\\").is_err());
         assert!(parse_delimiter("abc").is_err());
+    }
+
+    fn out_of_processes() -> io::Error {
+        io::Error::from(io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn test_running_commands_retries_once_another_command_ends() {
+        let running = &RunningCommands::default();
+        let (started, first_started) = mpsc::channel();
+        let (end_first, first_ends) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                running.run(
+                    || {
+                        started.send(()).unwrap();
+                        Ok(())
+                    },
+                    |()| first_ends.recv().map_err(io::Error::other),
+                )
+            });
+            first_started.recv().unwrap();
+
+            let mut attempts = 0;
+            let second = scope.spawn(move || {
+                running.run(
+                    || {
+                        attempts += 1;
+                        if attempts == 1 {
+                            end_first.send(()).unwrap();
+                            Err(out_of_processes())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    Ok,
+                )
+            });
+            assert!(first.join().unwrap().is_ok());
+            assert!(second.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn test_running_commands_retries_when_another_command_ended_during_spawn() {
+        let running = &RunningCommands::default();
+        let (started, first_started) = mpsc::channel();
+        let (end_first, first_ends) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                running.run(
+                    || {
+                        started.send(()).unwrap();
+                        Ok(())
+                    },
+                    |()| first_ends.recv().map_err(io::Error::other),
+                )
+            });
+            first_started.recv().unwrap();
+
+            let mut attempts = 0;
+            let second = scope.spawn(move || {
+                running.run(
+                    || {
+                        attempts += 1;
+                        if attempts == 1 {
+                            // The first command ends completely before this
+                            // spawn reports its failure.
+                            end_first.send(()).unwrap();
+                            while running.lock().active > 1 {
+                                std::thread::yield_now();
+                            }
+                            Err(out_of_processes())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    Ok,
+                )
+            });
+            assert!(first.join().unwrap().is_ok());
+            assert!(second.join().unwrap().is_ok());
+        });
+    }
+
+    #[test]
+    fn test_running_commands_fails_when_nothing_else_runs() {
+        let running = RunningCommands::default();
+        let result = running.run(|| Err::<(), _>(out_of_processes()), Ok);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 }

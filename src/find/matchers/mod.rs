@@ -40,7 +40,8 @@ use self::exec::{check_path_for_relative_entries, MultiExecMatcher, SingleExecMa
 use self::group::{GroupMatcher, NoGroupMatcher};
 use self::lname::LinkNameMatcher;
 use self::logical_matchers::{
-    AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher, TrueMatcher,
+    nothing_before_operator_error, AndMatcherBuilder, FalseMatcher, ListMatcherBuilder, NotMatcher,
+    TrueMatcher,
 };
 use self::name::NameMatcher;
 use self::path::PathMatcher;
@@ -67,7 +68,7 @@ use std::{
     cell::Cell,
     error::Error,
     fs::{File, Metadata},
-    io::{stderr, Write},
+    io::{self, stderr, Write},
     path::{Path, PathBuf},
     rc::Rc,
     str::FromStr,
@@ -283,8 +284,9 @@ pub trait Matcher: 'static {
         false
     }
 
-    /// Notification that find is leaving a given directory.
-    fn finished_dir(&self, _finished_directory: &Path, _matcher_io: &mut MatcherIO) {}
+    /// Called after processing a starting point or a group of consecutive
+    /// entries with the same parent so `-execdir` can flush its pending batch.
+    fn finished_dir(&self, _matcher_io: &mut MatcherIO) {}
 
     /// Notification that find has finished processing all directories -
     /// allowing for any cleanup that isn't suitable for destructors (e.g.
@@ -305,8 +307,8 @@ impl Matcher for Box<dyn Matcher> {
         (**self).has_side_effects()
     }
 
-    fn finished_dir(&self, finished_directory: &Path, matcher_io: &mut MatcherIO) {
-        (**self).finished_dir(finished_directory, matcher_io);
+    fn finished_dir(&self, matcher_io: &mut MatcherIO) {
+        (**self).finished_dir(matcher_io);
     }
 
     fn finished(&self, matcher_io: &mut MatcherIO) {
@@ -412,6 +414,26 @@ fn convert_arg_to_comparable_value(
     )))
 }
 
+/// Converts the argument of a time option (`-amin`, `-atime`, `-used`, ...).
+///
+/// A NaN gets GNU find's own message, which names the argument without its
+/// sign. The NaN is recognised behind at most two signs, the same as a number
+/// in `convert_arg_to_comparable_value`: the first sign picks the comparison
+/// and the value may carry one more. With three or more signs, as in `---nan`,
+/// the argument is not a NaN but an invalid argument like `---1`.
+fn convert_time_arg(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    let unsigned = value_as_string.trim_start_matches(['+', '-']);
+    if value_as_string.len() - unsigned.len() <= 2 && unsigned.eq_ignore_ascii_case("nan") {
+        return Err(From::from(format!(
+            "invalid not-a-number argument: `{unsigned}'"
+        )));
+    }
+    convert_arg_to_comparable_value(option_name, value_as_string)
+}
+
 fn convert_arg_to_comparable_value_and_suffix(
     option_name: &str,
     value_as_string: &str,
@@ -437,6 +459,22 @@ fn convert_arg_to_comparable_value_and_suffix(
         "Expected a decimal integer (with optional + or - prefix) and \
          (optional suffix) argument to {option_name}, but got `{value_as_string}'"
     )))
+}
+
+/// Parses the argument of `-inum`, `-links`, `-uid` and `-gid`.
+///
+/// GNU find reads these like the number of `-size`, but without a suffix. The
+/// time options are more lenient: they also accept a second '-', as in "+-3".
+fn convert_arg_to_comparable_integer(
+    option_name: &str,
+    value_as_string: &str,
+) -> Result<ComparableValue, Box<dyn Error>> {
+    match convert_arg_to_comparable_value_and_suffix(option_name, value_as_string) {
+        Ok((value, suffix)) if suffix.is_empty() => Ok(value),
+        _ => Err(From::from(format!(
+            "non-numeric argument to {option_name}: '{value_as_string}'"
+        ))),
+    }
 }
 
 /// Parses a `-newerXt` date in `date -d` syntax, in local time, to Unix milliseconds.
@@ -516,7 +554,8 @@ fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
         #[cfg(any(unix, windows))]
         return Ok(Some(handle.into()));
     }
-    Ok(Some(File::create(path)?))
+    let file = File::create(path).map_err(Into::into);
+    Ok(Some(name_file(path, file)?))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
@@ -579,7 +618,10 @@ enum Predicate {
     NoIgnoreReaddirRace,
     Depth,
     Mount,
+    Xdev,
     Sorted,
+    Warn,
+    NoWarn,
     MaxDepth,
     MinDepth,
     Help,
@@ -664,8 +706,10 @@ const PREDICATES: &[(&str, Predicate)] = &[
     ("-d", Predicate::Depth),
     ("-depth", Predicate::Depth),
     ("-mount", Predicate::Mount),
-    ("-xdev", Predicate::Mount),
+    ("-xdev", Predicate::Xdev),
     ("-sorted", Predicate::Sorted),
+    ("-warn", Predicate::Warn),
+    ("-nowarn", Predicate::NoWarn),
     ("-maxdepth", Predicate::MaxDepth),
     ("-mindepth", Predicate::MinDepth),
     ("-help", Predicate::Help),
@@ -682,9 +726,19 @@ fn lookup_predicate(arg: &str) -> Predicate {
         .map_or(Predicate::Other, |&(_, predicate)| predicate)
 }
 
-/// Starts an error about a file given on the command line with the file's name.
+/// Starts an error about a file given on the command line with the file's
+/// quoted name, leaving out the " (os error N)" that Rust appends.
 fn name_file<T>(path: &str, result: Result<T, Box<dyn Error>>) -> Result<T, String> {
-    result.map_err(|e| format!("{path}: {e}"))
+    result.map_err(|e| {
+        let message = if let Some(e) = e.downcast_ref::<io::Error>() {
+            strip_errno(e)
+        } else if let Some(e) = e.downcast_ref::<WalkError>() {
+            strip_errno(&io::Error::from(e))
+        } else {
+            e.to_string()
+        };
+        format!("'{path}': {message}")
+    })
 }
 
 /// Turns one of the `logical_matchers` "binary operator with nothing before it"
@@ -693,6 +747,11 @@ fn binary_operator_error(err: &dyn Error, arg_index: usize) -> ParseError {
     ParseError::new(err.to_string())
         .at(arg_index)
         .with_label("no expression before this operator")
+}
+
+/// The error for a binary operator at `args[index]` that directly follows `-a`.
+fn operator_after_and_error(args: &[&str], index: usize) -> ParseError {
+    binary_operator_error(&*nothing_before_operator_error(args[index]), index)
 }
 
 /// The error for a predicate at `args[index]` that is missing its argument.
@@ -716,6 +775,65 @@ fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
         ParseError::new(format!("expected an expression after '{operator}'"))
             .at(index)
             .with_label("nothing follows this operator")
+    }
+}
+
+/// A "global option" (GNU find's term) applies to the whole command instead
+/// of a specific test, so unlike a test it takes effect no matter where in
+/// the expression it appears; `-maxdepth` after `-type f`, for instance,
+/// still limits the depth of every path find visits, not just descendants of
+/// paths matching `-type f`. GNU find warns when one appears after a test, as
+/// implemented by `warn_if_global_option_follows_test` below.
+fn is_global_option(predicate: Predicate) -> bool {
+    matches!(
+        predicate,
+        Predicate::Depth
+            | Predicate::Files0From
+            | Predicate::Help
+            | Predicate::IgnoreReaddirRace
+            | Predicate::MaxDepth
+            | Predicate::MinDepth
+            | Predicate::Mount
+            | Predicate::NoIgnoreReaddirRace
+            | Predicate::NoLeaf
+            | Predicate::Sorted
+            | Predicate::Version
+            | Predicate::Xdev
+    )
+}
+
+fn is_testing_criterion(predicate: Predicate) -> bool {
+    !is_global_option(predicate)
+        && !matches!(
+            predicate,
+            Predicate::DayStart
+                | Predicate::Follow
+                | Predicate::RegexType
+                | Predicate::Warn
+                | Predicate::NoWarn
+                | Predicate::Not
+                | Predicate::And
+                | Predicate::Or
+                | Predicate::Comma
+                | Predicate::OpenParen
+                | Predicate::CloseParen
+        )
+}
+
+fn is_warnable_global_option(predicate: Predicate) -> bool {
+    is_global_option(predicate) && !matches!(predicate, Predicate::Help | Predicate::Version)
+}
+
+fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, config: &Config) {
+    if config.warnings_enabled && is_warnable_global_option(predicate) {
+        if let Some(previous) = &config.last_non_option {
+            eprintln!(
+                "find: warning: you have specified the global option {argument} after the argument \
+                 {previous}, but global options are not positional, i.e., {argument} \
+                 affects tests specified before it as well as those specified after it.  Please \
+                 specify global options before other arguments."
+            );
+        }
     }
 }
 
@@ -745,11 +863,15 @@ fn build_matcher_tree(
     // multiple-character flags don't start with a double dash
     let mut i = arg_index;
     let mut invert_next_matcher = false;
+    // Whether the previous token was `-a`/`-and`, which still waits for its right operand.
+    let mut after_and = false;
     // Whether a token other than `-files0-from` came before, for GNU's error
     // on a `)` that starts the expression.
     let mut seen_expression_token = false;
     while i < args.len() {
         let predicate = lookup_predicate(args[i]);
+        let argument = args[i];
+        warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;
         if !matches!(predicate, Predicate::Files0From) {
             seen_expression_token = true;
@@ -852,6 +974,20 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 i += 1;
+                // GNU find warns when a -name/-iname pattern contains a directory
+                // separator: -name matches basenames only, so such a pattern can
+                // never match and the user likely meant -wholename. See issue #783.
+                // A pattern made up only of '/' (e.g. `-name /`) is left alone: `/`
+                // is a valid basename for the root entry, so warning would be a
+                // false alarm (GNU itself miscategorises this — bug #62227).
+                if args[i].contains('/') && args[i].chars().any(|c| c != '/') {
+                    writeln!(
+                        &mut stderr(),
+                        "find: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        args[i - 1]
+                    )
+                    .unwrap();
+                }
                 Some(NameMatcher::new(args[i], args[i - 1].starts_with("-i")).into_box())
             }
             Predicate::Path => {
@@ -859,6 +995,19 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 i += 1;
+                // GNU find warns when a -path/-wholename pattern ends with '/':
+                // a trailing separator can never match a real path. See issue #783.
+                // As with -name, a pattern of only '/' is exempt: `-path /` can
+                // legitimately match the root entry.
+                if args[i].ends_with('/') && args[i].chars().any(|c| c != '/') {
+                    writeln!(
+                        &mut stderr(),
+                        "find: warning: {} {} will not match anything because it ends with /.",
+                        args[i - 1],
+                        args[i]
+                    )
+                    .unwrap();
+                }
                 Some(PathMatcher::new(args[i], args[i - 1].starts_with("-i")).into_box())
             }
             Predicate::Readable => Some(AccessMatcher::Readable.into_box()),
@@ -923,7 +1072,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(FileTimeMatcher::new(file_time_type, days, config.today_start).into_box())
             }
@@ -931,7 +1080,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let minutes = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let minutes = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(
                     FileAgeRangeMatcher::new(file_time_type, minutes, config.today_start)
@@ -942,7 +1091,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let days = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let days = convert_time_arg(args[i], args[i + 1])?;
                 i += 1;
                 Some(UsedMatcher::new(days).into_box())
             }
@@ -957,6 +1106,8 @@ fn build_matcher_tree(
             }
             Predicate::Empty => Some(EmptyMatcher::new().into_box()),
             Predicate::Exec => {
+                // The command ends at the first ';', or at a '+' that directly
+                // follows a '{}'. Any other '+' is just an argument.
                 let mut arg_index = i + 1;
                 while arg_index < args.len()
                     && args[arg_index] != ";"
@@ -964,11 +1115,22 @@ fn build_matcher_tree(
                 {
                     arg_index += 1;
                 }
-                let required_arg = if arg_index < args.len() && args[arg_index] == "+" {
-                    3
-                } else {
-                    2
-                };
+                let is_multi = arg_index < args.len() && args[arg_index] == "+";
+                if is_multi {
+                    // Every argument containing '{}' counts, including the
+                    // executable and the '{}' that ends the command.
+                    let placeholders = args[i + 1..arg_index]
+                        .iter()
+                        .filter(|arg| arg.contains("{}"))
+                        .count();
+                    if placeholders > 1 {
+                        return Err(From::from(format!(
+                            "Only one instance of {{}} is supported with {} ... +",
+                            args[i]
+                        )));
+                    }
+                }
+                let required_arg = if is_multi { 3 } else { 2 };
                 if arg_index < i + required_arg || arg_index == args.len() {
                     // at the minimum we need the executable and the ';'
                     // or the executable and the '{} +'
@@ -981,28 +1143,20 @@ fn build_matcher_tree(
                 let executable = args[i + 1];
                 let exec_args = &args[i + 2..arg_index];
                 i = arg_index;
-                match args[arg_index] {
-                    ";" => Some(
+                if is_multi {
+                    Some(
+                        MultiExecMatcher::new(
+                            executable,
+                            &exec_args[0..exec_args.len() - 1],
+                            expression == "-execdir",
+                        )?
+                        .into_box(),
+                    )
+                } else {
+                    Some(
                         SingleExecMatcher::new(executable, exec_args, expression == "-execdir")?
                             .into_box(),
-                    ),
-                    "+" => {
-                        if exec_args.iter().filter(|x| matches!(**x, "{}")).count() == 1 {
-                            Some(
-                                MultiExecMatcher::new(
-                                    executable,
-                                    &exec_args[0..exec_args.len() - 1],
-                                    expression == "-execdir",
-                                )?
-                                .into_box(),
-                            )
-                        } else {
-                            return Err(From::from(
-                                "Only one instance of {} is supported with -execdir ... +",
-                            ));
-                        }
-                    }
-                    _ => unreachable!("Encountered unexpected value {}", args[arg_index]),
+                    )
                 }
             }
             Predicate::Prompt => {
@@ -1039,7 +1193,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(InodeMatcher::new(inum).into_box())
             }
@@ -1054,7 +1208,7 @@ fn build_matcher_tree(
                 if i >= args.len() - 1 {
                     return Err(missing_argument_error(args, i).into());
                 }
-                let inum = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let inum = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(LinksMatcher::new(inum).into_box())
             }
@@ -1095,7 +1249,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let uid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let uid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(UserMatcher::from_comparable(uid).into_box())
             }
@@ -1126,7 +1280,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 // check if the argument is a number
-                let gid = convert_arg_to_comparable_value(args[i], args[i + 1])?;
+                let gid = convert_arg_to_comparable_integer(args[i], args[i + 1])?;
                 i += 1;
                 Some(GroupMatcher::from_comparable(gid).into_box())
             }
@@ -1158,11 +1312,18 @@ fn build_matcher_tree(
                 top_level_matcher
                     .check_new_and_condition(args[i])
                     .map_err(|e| binary_operator_error(e.as_ref(), i))?;
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
+                }
+                after_and = true;
                 None
             }
             Predicate::Or => {
                 if !are_more_expressions(args, i) {
                     return Err(missing_operand_error(args, i).into());
+                }
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
                 }
                 top_level_matcher
                     .new_or_condition(args[i])
@@ -1172,6 +1333,9 @@ fn build_matcher_tree(
             Predicate::Comma => {
                 if !are_more_expressions(args, i) {
                     return Err(missing_operand_error(args, i).into());
+                }
+                if after_and {
+                    return Err(operator_after_and_error(args, i).into());
                 }
                 top_level_matcher
                     .new_list_condition()
@@ -1250,18 +1414,20 @@ fn build_matcher_tree(
                 Some(TrueMatcher.into_box())
             }
             Predicate::Depth => {
-                // TODO add warning if it appears after actual testing criterion
                 config.depth_first = true;
                 config.explicit_depth = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Mount => {
-                // TODO add warning if it appears after actual testing criterion
+                config.same_file_system = true;
+                config.skip_mount_points = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::Xdev => {
                 config.same_file_system = true;
                 Some(TrueMatcher.into_box())
             }
             Predicate::Sorted => {
-                // TODO add warning if it appears after actual testing criterion
                 config.sorted_output = true;
                 Some(TrueMatcher.into_box())
             }
@@ -1288,6 +1454,14 @@ fn build_matcher_tree(
             Predicate::Version => {
                 config.version_requested = true;
                 None
+            }
+            Predicate::Warn => {
+                config.warnings_enabled = true;
+                Some(TrueMatcher.into_box())
+            }
+            Predicate::NoWarn => {
+                config.warnings_enabled = false;
+                Some(TrueMatcher.into_box())
             }
             Predicate::Files0From => {
                 if i >= args.len() - 1 {
@@ -1352,12 +1526,16 @@ fn build_matcher_tree(
             break;
         }
         if let Some(submatcher) = possible_submatcher {
+            after_and = false;
             if invert_next_matcher {
                 top_level_matcher.new_and_condition(NotMatcher::new(submatcher));
                 invert_next_matcher = false;
             } else {
                 top_level_matcher.new_and_condition(submatcher);
             }
+        }
+        if is_testing_criterion(predicate) {
+            config.last_non_option = Some(argument.to_string());
         }
     }
     if let Some(open_bracket_index) = open_bracket {
@@ -1558,6 +1736,22 @@ mod tests {
             assert!(e.to_string().contains("expected an expression"));
         } else {
             panic!("parsing argument list that ends with -or should fail");
+        }
+    }
+
+    #[test]
+    fn build_top_level_matcher_operator_after_and() {
+        for second in ["-a", "-and", "-o", "-or", ","] {
+            let mut config = Config::default();
+
+            let result = build_top_level_matcher(&["-true", "-a", second, "-true"], &mut config);
+            match result {
+                Err(e) => assert_eq!(
+                    e.to_string(),
+                    nothing_before_operator_error(second).to_string()
+                ),
+                Ok(_) => panic!("{second} right after -a should fail"),
+            }
         }
     }
 
@@ -2086,6 +2280,74 @@ mod tests {
     }
 
     #[test]
+    fn build_top_level_multi_exec_names_the_predicate() {
+        for predicate in ["-exec", "-execdir"] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(&[predicate, "foo", "{}", "{}", "+"], &mut config)
+                .err()
+                .expect("more than one {} with + should fail");
+            assert_eq!(
+                err.to_string(),
+                format!("Only one instance of {{}} is supported with {predicate} ... +")
+            );
+        }
+    }
+
+    #[test]
+    fn build_top_level_multi_exec_counts_embedded_holders() {
+        // An argument containing {} counts as an instance, even when the
+        // {} is not the whole argument, and so does the executable.
+        for args in [
+            &["-exec", "foo", "a{}b", "{}", "+"][..],
+            &["-exec", "foo", "{}x", "+", "{}", "+"][..],
+            &["-exec", "{}", "{}", "+"][..],
+        ] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(args, &mut config)
+                .err()
+                .expect("more than one {} with + should fail");
+            assert_eq!(
+                err.to_string(),
+                "Only one instance of {} is supported with -exec ... +"
+            );
+        }
+    }
+
+    #[test]
+    fn build_top_level_multi_exec_plus_must_follow_bare_holder() {
+        // A '+' that does not directly follow '{}' is an ordinary argument,
+        // so without a later ';' the command is unterminated.
+        for args in [
+            &["-exec", "foo", "{}x", "+"][..],
+            &["-exec", "foo", "x{}y", "+"][..],
+            &["-exec", "foo", "{}{}", "+"][..],
+        ] {
+            let mut config = Config::default();
+            let err = build_top_level_matcher(args, &mut config)
+                .err()
+                .expect("'+' not after '{}' should not end the command");
+            assert_eq!(err.to_string(), "missing argument to `-exec'");
+        }
+
+        // With a later ';' it is a -exec ... ; command that gets the '+'.
+        for args in [
+            &["-exec", "foo", "{}x", "+", ";"][..],
+            &["-execdir", "foo", "x{}", "+", ";"][..],
+        ] {
+            let mut config = Config::default();
+            build_top_level_matcher(args, &mut config)
+                .expect("'+' not after '{}' is an argument of -exec ... ;");
+        }
+    }
+
+    #[test]
+    fn build_top_level_single_exec_allows_embedded_holders() {
+        let mut config = Config::default();
+        build_top_level_matcher(&["-exec", "foo", "a{}b", "{}", ";"], &mut config)
+            .expect("-exec ... ; accepts any number of {}, embedded or not");
+    }
+
+    #[test]
     #[cfg(unix)]
     fn build_top_level_matcher_perm() {
         let abbbc = get_dir_entry_for("./test_data/simple", "abbbc");
@@ -2162,6 +2424,39 @@ mod tests {
             convert_arg_to_comparable_value("test", "++10").unwrap(),
             ComparableValue::MoreThan(10),
         );
+    }
+
+    #[test]
+    fn convert_time_arg_test() {
+        for (arg, shown) in [
+            ("nan", "nan"),
+            ("NaN", "NaN"),
+            ("-nan", "nan"),
+            ("+NAN", "NAN"),
+            // Two signs: one for the comparison, one on the value.
+            ("--nan", "nan"),
+            ("+-NaN", "NaN"),
+        ] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                format!("invalid not-a-number argument: `{shown}'"),
+                "{arg}"
+            );
+        }
+        // Three signs is too many, like `---1`: a plain invalid argument.
+        for arg in ["---nan", "+--nan", "nana", "na", "inf"] {
+            let e = convert_time_arg("-mtime", arg).unwrap_err();
+            assert!(!e.to_string().contains("not-a-number"), "{arg}: {e}");
+        }
+        assert!(matches!(
+            convert_time_arg("-mtime", "+-3"),
+            Ok(ComparableValue::MoreThan(3))
+        ));
+        assert!(matches!(
+            convert_time_arg("-mtime", "1"),
+            Ok(ComparableValue::EqualTo(1))
+        ));
     }
 
     #[test]
@@ -2268,7 +2563,7 @@ mod tests {
         for &x in &x_options {
             for &y in &y_options {
                 let eq: (String, String) = (String::from(x), String::from(y));
-                let arg = parse_str_to_newer_args(&format!("-newer{x}{y}").to_string()).unwrap();
+                let arg = parse_str_to_newer_args(&format!("-newer{x}{y}")).unwrap();
                 assert_eq!(eq, arg);
             }
         }

@@ -409,7 +409,7 @@ impl FileAgeRangeMatcher {
 }
 
 /// `-used N`: the file was last accessed N days after its status last changed,
-/// counting a part day as a whole one. Never true when the access is not later.
+/// counting a part day as a whole one. Never true when the access is earlier.
 pub struct UsedMatcher {
     days: ComparableValue,
 }
@@ -441,7 +441,14 @@ impl UsedMatcher {
             return Ok(false);
         };
         if used.is_zero() {
-            return Ok(false);
+            // Accessed at the instant of its status change, as a file that was
+            // just created and not read since. GNU find counts that in the first
+            // day: -used 1 and -used -N (N >= 1) match, -used 0 and -used +N don't.
+            return Ok(match self.days {
+                ComparableValue::MoreThan(_) => false,
+                ComparableValue::EqualTo(n) => n == 1,
+                ComparableValue::LessThan(n) => n >= 1,
+            });
         }
         let day = Duration::from_secs(SECONDS_PER_DAY as u64).as_nanos();
         let days = used.as_nanos().div_ceil(day) as u64;
@@ -1054,6 +1061,45 @@ mod tests {
             );
             assert!(
                 !matcher.matches(&earlier, &mut deps.new_matcher_io()),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn used_matcher_same_instant() {
+        let temp_dir = Builder::new()
+            .prefix("used_matcher_same_instant")
+            .tempdir()
+            .unwrap();
+        // A new file that is never written or read: its access and change
+        // times are the same instant.
+        File::create(temp_dir.path().join("new")).unwrap();
+        let new = get_dir_entry_for(temp_dir.path().to_str().unwrap(), "new");
+        let metadata = new.metadata().unwrap();
+        if FileTimeType::Accessed.get_file_time(metadata).unwrap()
+            != FileTimeType::Changed.get_file_time(metadata).unwrap()
+        {
+            // A file system that stamps them differently has nothing to test.
+            return;
+        }
+        let deps = FakeDependencies::new();
+
+        for (days, expected) in [
+            (ComparableValue::EqualTo(1), true),
+            (ComparableValue::LessThan(1), true),
+            (ComparableValue::LessThan(2), true),
+            (ComparableValue::EqualTo(0), false),
+            (ComparableValue::LessThan(0), false),
+            (ComparableValue::MoreThan(0), false),
+            (ComparableValue::EqualTo(2), false),
+        ] {
+            let label = format!("{days:?}");
+            let matcher = UsedMatcher::new(days);
+            assert_eq!(
+                matcher.matches(&new, &mut deps.new_matcher_io()),
+                expected,
                 "{label}"
             );
         }
