@@ -1167,8 +1167,9 @@ impl<'a> Iterator for CommandBatchIter<'a> {
                 let arg_fits = next_builder.add_arg(arg).is_ok();
                 // -x exits without running the pending command: with -L or -n
                 // once the command is too long, otherwise only if the argument alone does not fit.
+                // -L behaves like -x here: a line that does not fit is not split.
                 if out_of_chars
-                    && self.options.exit_if_pass_char_limit
+                    && (self.options.exit_if_pass_char_limit || self.options.max_lines.is_some())
                     && (!arg_fits
                         || self.options.max_args.is_some()
                         || self.options.max_lines.is_some())
