@@ -3588,9 +3588,18 @@ fn path_pattern_ending_with_separator_warns() {
 
 #[test]
 fn name_pattern_without_separator_does_not_warn() {
-    ucmd().args(&["-name", "a.txt"]).succeeds().no_stderr();
-    ucmd().args(&["-path", "a.txt"]).succeeds().no_stderr();
-    ucmd().args(&["-wholename", "a.txt"]).succeeds().no_stderr();
+    ucmd()
+        .args(&["-warn", "-name", "a.txt"])
+        .succeeds()
+        .no_stderr();
+    ucmd()
+        .args(&["-warn", "-path", "a.txt"])
+        .succeeds()
+        .no_stderr();
+    ucmd()
+        .args(&["-warn", "-wholename", "a.txt"])
+        .succeeds()
+        .no_stderr();
 }
 
 // A pattern made up only of '/' (e.g. `-name /` or `-path /`) is a legitimate

@@ -400,7 +400,6 @@ impl CommandResult {
     }
 }
 
-#[allow(dead_code)] // `Killed` variant is never constructed on Windows
 #[derive(Debug)]
 enum CommandExecutionError {
     // exit code 255
@@ -1342,7 +1341,8 @@ fn process_input_parallel(
         0 => usize::MAX,
         limit => limit,
     };
-    // From here on these signals no longer kill xargs.
+    // From here on these signals no longer kill xargs. Several of the same kind
+    // sent at once may count as one.
     #[cfg(unix)]
     let mut signals = Signals::new([SIGUSR1, SIGUSR2])?;
     #[cfg(unix)]
@@ -1755,7 +1755,9 @@ fn xargs_command() -> clap::Command {
                 .short('P')
                 .long(options::MAX_PROCS)
                 .allow_hyphen_values(true)
-                .help("Run up to this many commands in parallel (0: as many as possible)")
+                .help(
+                    "Run up to this many commands in parallel (default: 1, 0: as many as possible)",
+                )
                 .value_parser(clap::value_parser!(usize)),
         )
         .arg(
