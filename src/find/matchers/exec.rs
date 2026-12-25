@@ -31,7 +31,7 @@ fn parse_arg(s: &str) -> Arg {
 }
 
 /// Working directory and replacement for `{}` in `-exec` and `-execdir`.
-fn command_path(entry: &WalkEntry, in_parent: bool) -> (Option<&Path>, Cow<'_, Path>) {
+fn command_path<'a>(entry: &'a WalkEntry, in_parent: bool) -> (Option<&'a Path>, Cow<'a, Path>) {
     if !in_parent {
         return (None, Cow::Borrowed(entry.path()));
     }

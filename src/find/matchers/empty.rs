@@ -4,10 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::{
-    fs::read_dir,
-    io::{self, stderr, Write},
-};
+use std::io::{self, stderr, Write};
 
 use uucore::error::strip_errno;
 
@@ -29,7 +26,7 @@ impl Matcher for EmptyMatcher {
                 .map(|meta| meta.len() == 0)
                 .map_err(io::Error::from)
         } else if file_info.file_type().is_dir() {
-            read_dir(file_info.path()).map(|mut it| it.next().is_none())
+            file_info.is_empty_dir()
         } else {
             Ok(false)
         };

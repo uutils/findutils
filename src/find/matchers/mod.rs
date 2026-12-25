@@ -67,7 +67,7 @@ use ls::Ls;
 use std::{
     cell::Cell,
     error::Error,
-    fs::{File, Metadata},
+    fs::File,
     io::{self, stderr, Write},
     path::{Path, PathBuf},
     rc::Rc,
@@ -75,6 +75,7 @@ use std::{
     time::SystemTime,
 };
 use uucore::error::strip_errno;
+use walkdir::Metadata;
 
 use super::error::{self, ParseError};
 use super::{Config, Dependencies};
@@ -115,32 +116,37 @@ impl Follow {
             // Broken symlink, re-use cached metadata
             entry.metadata().cloned()
         } else {
-            self.metadata_at_depth(entry.path(), entry.depth())
+            self.metadata_with(entry.depth(), |follow| entry.stat(follow))
         }
     }
 
     /// Get metadata for a path from the command line.
     pub fn root_metadata(self, path: impl AsRef<Path>) -> Result<Metadata, WalkError> {
-        self.metadata_at_depth(path, 0)
+        let path = path.as_ref();
+        self.metadata_with(0, |follow| {
+            if follow {
+                walkdir::metadata(path)
+            } else {
+                walkdir::symlink_metadata(path)
+            }
+        })
     }
 
-    /// Get metadata for a path, following symlinks as necessary.
-    pub fn metadata_at_depth(
+    /// Get metadata from `stat`, which is told whether to follow symlinks.
+    fn metadata_with(
         self,
-        path: impl AsRef<Path>,
         depth: usize,
+        stat: impl Fn(bool) -> io::Result<Metadata>,
     ) -> Result<Metadata, WalkError> {
-        let path = path.as_ref();
-
         if self.follow_at_depth(depth) {
-            match path.metadata().map_err(WalkError::from) {
+            match stat(true).map_err(WalkError::from) {
                 Ok(meta) => return Ok(meta),
                 Err(e) if !e.is_not_found() => return Err(e),
                 _ => {}
             }
         }
 
-        Ok(path.symlink_metadata()?)
+        Ok(stat(false)?)
     }
 }
 
@@ -1562,12 +1568,12 @@ mod tests {
     /// Helper function for tests to get a [WalkEntry] object. root should
     /// probably be a string starting with `test_data/` (cargo's tests run with
     /// a working directory set to the root findutils folder).
-    pub fn get_dir_entry_for(root: &str, path: &str) -> WalkEntry {
+    pub fn get_dir_entry_for(root: &str, path: &str) -> WalkEntry<'static> {
         get_dir_entry_follow(root, path, Follow::Never)
     }
 
     /// Get a [WalkEntry] with an explicit [Follow] flag.
-    pub fn get_dir_entry_follow(root: &str, path: &str, follow: Follow) -> WalkEntry {
+    pub fn get_dir_entry_follow(root: &str, path: &str, follow: Follow) -> WalkEntry<'static> {
         let root = fix_up_slashes(root);
         let root = Path::new(&root);
 

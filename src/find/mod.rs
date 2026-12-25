@@ -10,16 +10,18 @@ pub mod matchers;
 use error::ParseError;
 use matchers::{Follow, WalkEntry};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
-use std::fs::Metadata;
 use std::io::IsTerminal;
 use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 use uucore::error::strip_errno;
-use walkdir::WalkDir;
+use walkdir::cursor::Cursor;
+use walkdir::Metadata;
 
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
@@ -393,7 +395,7 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
 /// The device an entry is on, or `None` if it is unknown.
 #[cfg(unix)]
 fn device(metadata: Option<&Metadata>) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
+    use walkdir::os::unix::MetadataExt;
     metadata.map(MetadataExt::dev)
 }
 
@@ -401,6 +403,11 @@ fn device(metadata: Option<&Metadata>) -> Option<u64> {
 fn device(_metadata: Option<&Metadata>) -> Option<u64> {
     None
 }
+
+/// How many directories to keep open. Beyond that, the ones closest to the
+/// starting point are closed and their remaining entries accessed by path. It
+/// has to stay below the usual limits, 256 on macOS.
+const MAX_OPEN: usize = 128;
 
 fn process_dir(
     dir: &str,
@@ -410,21 +417,22 @@ fn process_dir(
     quit: &mut bool,
 ) -> i32 {
     // No depth can be both >= min_depth and <= max_depth when min_depth exceeds
-    // max_depth, so nothing matches — the same as GNU find. `WalkDir` would
+    // max_depth, so nothing matches — the same as GNU find. `Cursor` would
     // otherwise still yield the max-depth entries, so short-circuit here.
     if config.min_depth > config.max_depth {
         return 0;
     }
 
-    let mut walkdir = WalkDir::new(dir)
+    let mut builder = Cursor::builder()
         .contents_first(config.depth_first)
         .max_depth(config.max_depth)
         .min_depth(config.min_depth)
         .same_file_system(config.same_file_system)
         .follow_links(config.follow == Follow::Always)
-        .follow_root_links(config.follow != Follow::Never);
+        .follow_root_links(config.follow != Follow::Never)
+        .max_open(MAX_OPEN);
     if config.sorted_output {
-        walkdir = walkdir.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        builder = builder.sort_by_file_name();
     }
 
     // Looked up here because -mindepth can hide the starting point's own entry.
@@ -436,14 +444,51 @@ fn process_dir(
 
     let mut ret = 0;
 
-    // Slightly yucky loop handling here :-(. See docs for
-    // WalkDirIterator::skip_current_dir for explanation.
-    let mut it = walkdir.into_iter();
-    // As WalkDir seems not providing a function to check its stack,
+    // As Cursor seems not providing a function to check its stack,
     // using current_dir is a workaround to check leaving directory.
     let mut current_dir: Option<PathBuf> = None;
-    while let Some(result) = it.next() {
-        match WalkEntry::from_walkdir(result, config.follow) {
+    // Returns what the matchers ask of the walk.
+    let mut visit = |entry: &WalkEntry, ret: &mut i32| {
+        let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
+
+        // A starting point gets its own -execdir batch, even when
+        // it shares a working directory with its children (e.g. /).
+        let new_dir = if entry.depth() == 0 {
+            None
+        } else {
+            entry.path().parent()
+        };
+        if new_dir != current_dir.as_deref() {
+            if current_dir.is_some() {
+                matcher.finished_dir(&mut matcher_io);
+            }
+            current_dir = new_dir.map(Path::to_path_buf);
+        }
+
+        matcher.matches(entry, &mut matcher_io);
+        if entry.depth() == 0 {
+            matcher.finished_dir(&mut matcher_io);
+        }
+        match matcher_io.exit_code() {
+            0 => {}
+            code => *ret = code,
+        }
+        if matcher_io.should_quit() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(matcher_io.should_skip_current_dir())
+        }
+    };
+
+    // With -L, Cursor gives the dangling links of a directory before its sorted
+    // entries. They wait here for their turn.
+    let mut dangling_links = BTreeMap::new();
+
+    // Slightly yucky loop handling here :-(. See docs for
+    // Cursor::skip_current_dir for explanation.
+    let mut it = builder.build(dir);
+    'walk: while let Some(result) = it.next() {
+        match WalkEntry::from_walkdir(result, dir.as_ref(), config.follow) {
             // With -ignore_readdir_race, an entry that vanished after its
             // parent directory was read is not an error.  Starting points
             // (depth 0) are still reported, as GNU find does.
@@ -465,49 +510,51 @@ fn process_dir(
                 }
                 .unwrap();
             }
-            // Nothing to prune here: same_file_system already keeps WalkDir from
+            // Nothing to prune here: same_file_system already keeps Cursor from
             // descending, so skip_current_dir would skip the rest of the parent.
             Ok(entry)
                 if root_device.is_some()
                     && device(entry.metadata().ok())
                         .is_some_and(|dev| Some(dev) != root_device) => {}
+            Ok(entry)
+                if config.sorted_output
+                    && config.follow == Follow::Always
+                    && entry.depth() > 0
+                    && entry.file_type().is_symlink() =>
+            {
+                let link = WalkEntry::new(entry.path(), entry.depth(), Follow::Never);
+                dangling_links.insert(link.path().to_path_buf(), link);
+            }
             Ok(entry) => {
-                let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
-
-                // A starting point gets its own -execdir batch, even when
-                // it shares a working directory with its children (e.g. /).
-                let new_dir = if entry.depth() == 0 {
-                    None
-                } else {
-                    entry.path().parent()
-                };
-                if new_dir != current_dir.as_deref() {
-                    if current_dir.is_some() {
-                        matcher.finished_dir(&mut matcher_io);
+                while let Some(link) = dangling_links.first_entry() {
+                    // A directory comes after its links with -depth.
+                    if link.key() > entry.path() && !link.key().starts_with(entry.path()) {
+                        break;
                     }
-                    current_dir = new_dir.map(std::path::Path::to_path_buf);
+                    if visit(&link.remove(), &mut ret).is_break() {
+                        *quit = true;
+                        break 'walk;
+                    }
                 }
-
-                matcher.matches(&entry, &mut matcher_io);
-                if entry.depth() == 0 {
-                    matcher.finished_dir(&mut matcher_io);
-                }
-                match matcher_io.exit_code() {
-                    0 => {}
-                    code => ret = code,
-                }
-                if matcher_io.should_quit() {
-                    *quit = true;
-                    break;
-                }
-                // -prune does nothing under -depth: the directory's contents
-                // have already been visited, and skipping now would skip the
-                // rest of its parent instead.
-                if matcher_io.should_skip_current_dir() && !config.depth_first {
-                    it.skip_current_dir();
+                match visit(&entry, &mut ret) {
+                    ControlFlow::Break(()) => {
+                        *quit = true;
+                        break;
+                    }
+                    // -prune does nothing under -depth: the directory's contents
+                    // have already been visited, and skipping now would skip the
+                    // rest of its parent instead.
+                    ControlFlow::Continue(true) if !config.depth_first => it.skip_current_dir(),
+                    ControlFlow::Continue(_) => {}
                 }
             }
         }
+    }
+    for link in dangling_links.values() {
+        if *quit {
+            break;
+        }
+        *quit = visit(link, &mut ret).is_break();
     }
 
     let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
@@ -1191,7 +1238,7 @@ mod tests {
 
     #[test]
     fn find_ctime() {
-        let meta = fs::metadata("./test_data/simple/subdir/ABBBC").unwrap();
+        let meta = walkdir::metadata("./test_data/simple/subdir/ABBBC".as_ref()).unwrap();
 
         // metadata can return errors like StringError("creation time is not available on this platform currently")
         // so skip tests that won't pass due to shortcomings in std::fs.

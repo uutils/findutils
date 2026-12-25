@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{stderr, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use super::{FileType, Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
 
 #[cfg(unix)]
-use std::os::unix::prelude::MetadataExt;
+use walkdir::os::unix::MetadataExt;
 
 #[cfg(unix)]
 const STANDARD_BLOCK_SIZE: u64 = 512;
@@ -435,7 +435,7 @@ impl FormatString {
 
 // This ancestor is a component-wise prefix, so it can lose the original
 // spelling of a starting point such as "dir/" or "dir/.".
-fn root_ancestor(file_info: &WalkEntry) -> &Path {
+fn root_ancestor<'a>(file_info: &'a WalkEntry) -> &'a Path {
     file_info
         .path()
         .ancestors()
@@ -450,7 +450,7 @@ fn root_ancestor(file_info: &WalkEntry) -> &Path {
 /// A starting point is spelled out as given ("dir/" gives "dir/", "dir/."
 /// gives "."), not by its last normalised component, which `file_name()`
 /// returns for `-name`. Entries found while walking use `file_name()`.
-fn format_basename(file_info: &WalkEntry) -> Cow<'_, str> {
+fn format_basename<'a>(file_info: &'a WalkEntry) -> Cow<'a, str> {
     #[cfg(unix)]
     if file_info.depth() == 0 {
         return file_info.parent_and_name().1.to_string_lossy();
@@ -682,8 +682,26 @@ fn format_directive<'entry>(
             .unwrap()
             .to_string_lossy(),
 
+        #[cfg(not(unix))]
         FormatDirective::Permissions(PermissionsFormat::Symbolic) => {
-            uucore::fs::display_permissions(meta()?, true).into()
+            let meta = meta()?;
+            let file_type = if meta.is_symlink() {
+                'l'
+            } else if meta.is_dir() {
+                'd'
+            } else {
+                '-'
+            };
+            let write = if meta.permissions().readonly() {
+                '-'
+            } else {
+                'w'
+            };
+            format!("{file_type}r{write}xr{write}xr{write}x").into()
+        }
+        #[cfg(unix)]
+        FormatDirective::Permissions(PermissionsFormat::Symbolic) => {
+            uucore::fs::display_permissions_unix(meta()?.mode(), true).into()
         }
         #[cfg(not(unix))]
         FormatDirective::Permissions(PermissionsFormat::Octal) => "777".into(),
@@ -720,10 +738,7 @@ fn format_directive<'entry>(
         FormatDirective::SymlinkTarget => {
             // Followed links have their target's type; dangling links remain symlinks.
             if file_info.file_type().is_symlink() {
-                fs::read_link(file_info.path())?
-                    .to_string_lossy()
-                    .into_owned()
-                    .into()
+                file_info.read_link()?.to_string_lossy().into_owned().into()
             } else {
                 "".into()
             }
@@ -731,7 +746,7 @@ fn format_directive<'entry>(
 
         FormatDirective::Type { follow_links } => if file_info.file_type().is_symlink() {
             if *follow_links {
-                match file_info.path().metadata().map_err(WalkError::from) {
+                match file_info.stat(true).map_err(WalkError::from) {
                     Ok(meta) => format_non_link_file_type(meta.file_type().into()),
                     Err(e) if e.is_not_found() => 'N',
                     Err(e) if e.is_loop() => 'L',

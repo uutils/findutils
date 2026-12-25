@@ -7,8 +7,7 @@
  * file that was distributed with this source code.
  */
 
-use std::fs;
-use std::io::{self, stderr, ErrorKind, Write};
+use std::io::{stderr, ErrorKind, Write};
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -17,14 +16,6 @@ pub struct DeleteMatcher;
 impl DeleteMatcher {
     pub fn new() -> Self {
         Self
-    }
-
-    fn delete(&self, entry: &WalkEntry) -> io::Result<()> {
-        if entry.file_type().is_dir() && !entry.path_is_symlink() {
-            fs::remove_dir(entry.path())
-        } else {
-            fs::remove_file(entry.path())
-        }
     }
 }
 
@@ -40,7 +31,7 @@ impl Matcher for DeleteMatcher {
             return true;
         }
 
-        match self.delete(file_info) {
+        match file_info.remove() {
             Ok(()) => true,
             // With -ignore_readdir_race, a file that vanished since its
             // parent directory was read is not an error, and -delete is true.
@@ -110,7 +101,7 @@ mod tests {
         let test_entry = get_dir_entry_for(&temp_dir_path, "test");
 
         // The file disappears after its entry was read from the directory.
-        fs::remove_file(&test_file).expect("removed test file");
+        std::fs::remove_file(&test_file).expect("removed test file");
 
         let mut matcher_io = deps.new_matcher_io();
         assert!(
