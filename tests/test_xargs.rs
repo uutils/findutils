@@ -1352,3 +1352,53 @@ fn xargs_eof_seekable_stdin() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "h1\nh2\nh3\n");
 }
+
+#[test]
+#[cfg(unix)]
+fn xargs_runs_complete_batch_without_waiting_for_eof() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    for (args, input, expected) in [
+        (&["-n1", "echo"][..], "a\n", "a\n"),
+        (&["-L1", "echo"][..], "a b\n", "a b\n"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_xargs"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).unwrap();
+            let _ = tx.send(line);
+        });
+
+        stdin.write_all(input.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+
+        let line = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(line) => line,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(stdin);
+                let _ = reader.join();
+                panic!("xargs {args:?} waited for EOF before running a complete batch: {e}");
+            }
+        };
+        assert_eq!(line, expected, "xargs {args:?}");
+
+        drop(stdin);
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        assert!(status.success(), "xargs {args:?}");
+    }
+}

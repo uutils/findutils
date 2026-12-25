@@ -1081,6 +1081,7 @@ struct CommandBatchIter<'a> {
     current_builder: Option<CommandBuilder<'a>>,
     have_pending_command: bool,
     pending_error: Option<XargsError>,
+    yielded_command: bool,
     done: bool,
 }
 
@@ -1097,6 +1098,7 @@ impl<'a> CommandBatchIter<'a> {
             options,
             have_pending_command: false,
             pending_error: None,
+            yielded_command: false,
             done: false,
         })
     }
@@ -1138,7 +1140,8 @@ impl<'a> Iterator for CommandBatchIter<'a> {
             let arg = match self.args.next() {
                 Ok(Some(arg)) => arg,
                 Ok(None) => {
-                    let run = !self.options.no_run_if_empty || self.have_pending_command;
+                    let run = self.have_pending_command
+                        || (!self.options.no_run_if_empty && !self.yielded_command);
                     let last = self.current_builder.take().filter(|_| run);
                     return self.finish(last, None);
                 }
@@ -1188,6 +1191,22 @@ impl<'a> Iterator for CommandBatchIter<'a> {
             }
 
             self.have_pending_command = true;
+            if self.current_builder().is_complete() {
+                let next_builder = match CommandBuilder::new(self.builder_options) {
+                    Ok(builder) => builder,
+                    Err(e) => {
+                        let last = self.current_builder.take();
+                        return self.finish(last, Some(e));
+                    }
+                };
+                let ready = self
+                    .current_builder
+                    .replace(next_builder)
+                    .expect("the builder is only taken when the input ends");
+                self.have_pending_command = false;
+                self.yielded_command = true;
+                return Some(Ok(ready));
+            }
         }
     }
 }
