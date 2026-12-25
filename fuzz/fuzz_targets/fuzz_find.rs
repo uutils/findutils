@@ -182,7 +182,8 @@ fn format(u: &mut Unstructured<'_>) -> Result<String> {
             );
         }
     }
-    Ok(format + "\\n")
+    // The space keeps a final backslash from escaping the one of the newline.
+    Ok(format + " \\n")
 }
 
 fn push(args: &mut Vec<String>, words: &[&str]) {

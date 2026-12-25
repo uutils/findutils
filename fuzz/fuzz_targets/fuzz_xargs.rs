@@ -144,9 +144,20 @@ fn input_and_arguments(u: &mut Unstructured<'_>) -> Result<(String, Vec<String>)
     }
     // Known differences, which would hide the others: a NUL that is not the
     // delimiter, and a quote that opens at the very end.
-    let delimited_by_nul = args
-        .iter()
-        .any(|arg| arg == "-0" || arg == "--null" || arg.ends_with("\\0"));
+    // The last delimiter given wins, and the value of -d may be the next argument.
+    let is_delimiter = |arg: &String| {
+        ["-0", "--null", "-d", "--delimiter"]
+            .iter()
+            .any(|option| arg.starts_with(option))
+    };
+    let delimited_by_nul =
+        args.iter()
+            .rposition(is_delimiter)
+            .is_some_and(|last| match args[last].as_str() {
+                "-0" | "--null" => true,
+                "-d" | "--delimiter" => args.get(last + 1).is_some_and(|value| value == "\\0"),
+                attached => attached.ends_with("\\0"),
+            });
     if !delimited_by_nul {
         input = input.replace('\0', "");
     }
