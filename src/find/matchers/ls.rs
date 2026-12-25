@@ -18,6 +18,8 @@ fn format_date(
     now: SystemTime,
     time_zone: jiff::tz::TimeZone,
 ) -> Option<String> {
+    // The manual doesn't give these limits, they were checked against GNU find 4.11.0. Exactly
+    // 180 days ago and exactly one hour ahead still show the time.
     const RECENT_PAST_SECS: i64 = 180 * 24 * 60 * 60;
     const RECENT_FUTURE_SECS: i64 = 60 * 60;
 
