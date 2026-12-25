@@ -383,9 +383,8 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                 return Err(format!(
                     "when -ok or -okdir is in use, the option \
                      -files0-from cannot also read from standard input, but the \
-                     file ('{}') used for -files0-from appears to refer to the same \
-                     file as the standard input",
-                    name
+                     file ('{name}') used for -files0-from appears to refer to the same \
+                     file as the standard input"
                 )
                 .into());
             }
