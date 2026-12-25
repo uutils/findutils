@@ -220,6 +220,22 @@ fn non_numeric_argument_is_reported() {
 }
 
 #[test]
+fn nan_time_argument_is_reported() {
+    // GNU find has its own message for a NaN, and does not repeat the sign.
+    for option in [
+        "-amin", "-cmin", "-mmin", "-atime", "-ctime", "-mtime", "-used",
+    ] {
+        for (arg, shown) in [("nan", "nan"), ("-NaN", "NaN"), ("--nan", "nan")] {
+            ucmd()
+                .args(&["./test_data/simple", option, arg])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_contains(format!("invalid not-a-number argument: `{shown}'"));
+        }
+    }
+}
+
+#[test]
 fn depth_rejects_signed_value() {
     // A signed depth like "+1" is rejected, matching GNU find.
     for opt in ["-maxdepth", "-mindepth"] {
@@ -691,9 +707,12 @@ fn files0_no_file() {
     {
         ucmd()
             .args(&["-files0-from", "xyz.nonexistentFile"])
-            .fails()
-            .stderr_contains("No such file or directory")
-            .no_stdout();
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(
+                "find: cannot open 'xyz.nonexistentFile' for reading: \
+                 No such file or directory\n",
+            );
     }
     #[cfg(windows)]
     {
@@ -703,6 +722,25 @@ fn files0_no_file() {
             .stderr_contains("The system cannot find the file specified.")
             .no_stdout();
     }
+}
+
+/// A directory can be opened but not read, so the error only shows up once the
+/// starting points are being read.
+#[test]
+#[cfg(unix)]
+fn files0_read_error_names_the_file() {
+    ucmd()
+        .args(&["-files0-from", "./test_data"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: './test_data': read error: Is a directory\n");
+
+    ucmd()
+        .args(&["-files0-from", "-"])
+        .set_stdin(File::open("./test_data").expect("opened directory"))
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_is("find: '(standard input)': read error: Is a directory\n");
 }
 
 #[test]
@@ -1926,7 +1964,6 @@ fn find_links() {
 #[test]
 fn find_mount_xdev() {
     // Make sure that -mount/-xdev doesn't prune unexpectedly.
-    // TODO: Test with a mount point in the search.
     ucmd()
         .args(&["test_data", "-mount"])
         .succeeds()
@@ -1938,6 +1975,68 @@ fn find_mount_xdev() {
         .succeeds()
         .no_stderr()
         .stdout_contains("abbbc");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn mount_skips_mount_points_but_xdev_does_not() {
+    // Assumes /proc is mounted, as on any usual Linux system.
+    let find_proc = |args: &[&str]| {
+        ucmd()
+            .args(args)
+            .args(&["-maxdepth", "1", "-name", "proc"])
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_string()
+    };
+
+    assert_eq!(find_proc(&["/", "-xdev"]), "/proc\n");
+    for args in [
+        &["/", "-mount"][..],
+        // -mount wins over -xdev in either order.
+        &["/", "-mount", "-xdev"],
+        &["/", "-xdev", "-mount"],
+        &["/", "-depth", "-mount"],
+        // The starting point's device counts even when it is not visited.
+        &["/", "-mindepth", "1", "-mount"],
+    ] {
+        assert_eq!(find_proc(args), "", "{args:?}");
+    }
+
+    // Both are global options, so both warn when they follow a test.
+    for option in ["-mount", "-xdev"] {
+        ucmd()
+            .args(&["test_data", "-warn", "-name", "none", option])
+            .succeeds()
+            .stderr_contains(format!("the global option {option} after"));
+    }
+
+    // Skipping a mount point does not skip its siblings.
+    ucmd()
+        .args(&["/", "-maxdepth", "1", "-sorted", "-mount", "-name", "usr"])
+        .succeeds()
+        .stdout_only("/usr\n");
+
+    // A starting point is visited even when it is a mount point.
+    ucmd()
+        .args(&["/proc", "-maxdepth", "0", "-mount"])
+        .succeeds()
+        .stdout_only("/proc\n");
+
+    // With -L, a link to a file on another device is skipped too.
+    let temp_dir = Builder::new().prefix("find_mount").tempdir().unwrap();
+    let link = temp_dir.path().join("link");
+    symlink("/proc/version", &link).unwrap();
+    let dir = temp_dir.path().to_str().unwrap();
+    ucmd()
+        .args(&[dir, "-mount", "-name", "link"])
+        .succeeds()
+        .stdout_only(format!("{}\n", link.display()));
+    ucmd()
+        .args(&["-L", dir, "-mount", "-name", "link"])
+        .succeeds()
+        .no_output();
 }
 
 #[test]
