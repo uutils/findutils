@@ -11,6 +11,7 @@ use libfuzzer_sys::arbitrary::{Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
 
 mod common;
+use common::pick;
 
 const INPUT_FILE: &str = "input";
 const PIECES: &[&str] = &[
@@ -50,10 +51,6 @@ const DELIMITERS: &[&str] = &[
 const MARKERS: &[&str] = &["{}", "_", "a", "X"];
 /// Shows where each argument starts and ends.
 const SHOW: &str = "printf '[%s]' \"$@\"; echo";
-
-fn pick<'a>(u: &mut Unstructured<'_>, choices: &[&'a str]) -> Result<&'a str> {
-    u.choose(choices).copied()
-}
 
 /// `option` followed by its value, attached or not.
 fn with_value(u: &mut Unstructured<'_>, option: &str, values: &[&str]) -> Result<Vec<String>> {
@@ -145,9 +142,12 @@ fn input_and_arguments(u: &mut Unstructured<'_>) -> Result<(String, Vec<String>)
     for _ in 0..u.int_in_range(0..=12)? {
         input += pick(u, PIECES)?;
     }
-    // Known differences, which would hide the others: a NUL without -0, and a
-    // quote that opens at the very end.
-    if !args.iter().any(|arg| arg == "-0" || arg == "--null") {
+    // Known differences, which would hide the others: a NUL that is not the
+    // delimiter, and a quote that opens at the very end.
+    let delimited_by_nul = args
+        .iter()
+        .any(|arg| arg == "-0" || arg == "--null" || arg.ends_with("\\0"));
+    if !delimited_by_nul {
         input = input.replace('\0', "");
     }
     if input.ends_with(['"', '\'']) {
@@ -158,13 +158,7 @@ fn input_and_arguments(u: &mut Unstructured<'_>) -> Result<(String, Vec<String>)
 
 fuzz_target!(|data: &[u8]| {
     static GNU_XARGS: OnceLock<String> = OnceLock::new();
-    let gnu_xargs = GNU_XARGS.get_or_init(|| {
-        let gnu_xargs = common::gnu_program("xargs");
-        // What the GNU one gets from uufuzz.
-        std::env::set_var("LC_ALL", "C");
-        common::enter_new_directory();
-        gnu_xargs
-    });
+    let gnu_xargs = GNU_XARGS.get_or_init(|| common::set_up("xargs"));
 
     if let Ok((input, args)) = input_and_arguments(&mut Unstructured::new(data)) {
         // Through a file, as what `io::stdin()` buffers would leak into the

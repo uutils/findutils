@@ -18,6 +18,7 @@ use libfuzzer_sys::arbitrary::{Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
 
 mod common;
+use common::pick;
 
 const START_PATHS: &[&str] = &[
     ".",
@@ -154,10 +155,6 @@ const DATES: &[&str] = &[
     "nonsense",
     "",
 ];
-
-fn pick<'a>(u: &mut Unstructured<'_>, choices: &[&'a str]) -> Result<&'a str> {
-    u.choose(choices).copied()
-}
 
 fn number(u: &mut Unstructured<'_>) -> Result<String> {
     // Mostly valid numbers, which sit at the front of the list.
@@ -390,10 +387,7 @@ fn main(args: &[&str]) -> i32 {
 fuzz_target!(|data: &[u8]| {
     static GNU_FIND: OnceLock<String> = OnceLock::new();
     let gnu_find = GNU_FIND.get_or_init(|| {
-        let gnu_find = common::gnu_program("find");
-        // What the GNU one gets from uufuzz.
-        std::env::set_var("LC_ALL", "C");
-        common::enter_new_directory();
+        let gnu_find = common::set_up("find");
         create_tree().unwrap();
         gnu_find
     });
