@@ -634,8 +634,8 @@ impl RunningCommands {
 
 struct CommandBuilder<'options> {
     options: &'options CommandBuilderOptions,
+    /// With `-I`, only there once the line that goes into it is known.
     command: Option<ExecCommand>,
-    replacement: Option<OsString>,
     limiters: LimiterCollection,
 }
 
@@ -648,7 +648,6 @@ impl CommandBuilder<'_> {
             } else {
                 Some(options.command_for(None)?)
             },
-            replacement: None,
             limiters: options.limiters.clone(),
         })
     }
@@ -665,7 +664,15 @@ impl CommandBuilder<'_> {
             arg.kind = ArgumentKind::Replacement;
         }
         let arg = self.limiters.try_arg(arg)?;
-        if let Some(command) = self.command.as_mut() {
+        if self.options.uses_replacement() {
+            let Ok(command) = self.options.command_for(Some(&arg.arg)) else {
+                return Err(ExhaustedCommandSpace {
+                    arg,
+                    out_of_chars: true,
+                });
+            };
+            self.command = Some(command);
+        } else if let Some(command) = self.command.as_mut() {
             #[cfg(unix)]
             command
                 .try_arg(&arg.arg)
@@ -675,8 +682,6 @@ impl CommandBuilder<'_> {
                 })?;
             #[cfg(not(unix))]
             command.arg(arg.arg);
-        } else {
-            self.replacement = Some(arg.arg);
         }
         Ok(())
     }
@@ -688,10 +693,7 @@ impl CommandBuilder<'_> {
     }
 
     fn execute(self, running: &RunningCommands) -> Result<CommandResult, XargsError> {
-        let mut command = match self.command {
-            Some(command) => command,
-            None => self.options.command_for(self.replacement.as_deref())?,
-        };
+        let mut command = self.command.ok_or(CommandExecutionError::Unknown)?;
         if self.options.close_stdin {
             command.stdin(Stdio::null());
         }
@@ -1239,16 +1241,13 @@ impl<'a> Iterator for CommandBatchIter<'a> {
 /// Runs one command in parallel mode.
 ///
 /// Once any command fails in a way that aborts xargs (e.g. it exits with 255),
-/// `stop` is set and commands that have not started yet are skipped, so no new
-/// command is launched, as in GNU xargs.
+/// `stop` is set so that no new command is started, as in GNU xargs. A command
+/// that got here always runs: it comes before the ones that are left out.
 fn run_parallel_batch(
     builder: CommandBuilder<'_>,
     stop: &AtomicBool,
     running: &RunningCommands,
 ) -> Result<CommandResult, XargsError> {
-    if stop.load(Ordering::Relaxed) {
-        return Ok(CommandResult::Success);
-    }
     let result = builder.execute(running);
     if result.is_err() {
         stop.store(true, Ordering::Relaxed);
@@ -1355,20 +1354,17 @@ fn process_input_parallel(
         let mut workers = VecDeque::new();
         let mut result = Ok(CommandResult::Success);
 
-        loop {
+        let end = loop {
             let slot = running.acquire_slot();
             if stop.load(Ordering::Relaxed) {
-                break;
+                break Ok(CommandResult::Success);
             }
             let Some(batch) = batches.next() else {
-                break;
+                break Ok(CommandResult::Success);
             };
             let builder = match batch {
                 Ok(builder) => builder,
-                Err(e) => {
-                    result = combine_results(result, Err(e));
-                    break;
-                }
+                Err(e) => break Err(e),
             };
             // A finished thread keeps its resources until it is joined.
             join_workers(&mut workers, &mut result, false);
@@ -1396,23 +1392,21 @@ fn process_input_parallel(
             };
             match job {
                 Ok(job) => {
-                    // The worker only stops receiving once it has the command.
-                    let _ = job.send((builder, slot));
+                    // A command may have failed while we waited for input or a
+                    // thread. The worker only stops receiving once it has the command.
+                    if !stop.load(Ordering::Relaxed) {
+                        let _ = job.send((builder, slot));
+                    }
                 }
-                Err(e) => {
-                    result = combine_results(
-                        result,
-                        Err(XargsError::from(format!("Failed to start a thread: {e}"))),
-                    );
-                    break;
-                }
+                Err(e) => break Err(format!("Failed to start a thread: {e}").into()),
             }
-        }
+        };
 
         while !workers.is_empty() {
             join_workers(&mut workers, &mut result, true);
         }
-        result
+        // The error of a command comes before one in the input.
+        combine_results(result, end)
     })
 }
 

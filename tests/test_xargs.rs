@@ -822,6 +822,50 @@ fn xargs_exec_urgent_failure_parallel() {
 }
 
 #[test]
+fn xargs_parallel_runs_all_commands_before_a_failure() {
+    // The seventh line gets too long once it replaces both `{}`. The lines
+    // before it still have to run and the one after it must not. Repeated, as
+    // the threads may start in any order.
+    let input = format!("a\nb\nc\nd\ne\nf\n{}\ng\n", "y".repeat(60));
+    for _ in 0..50 {
+        let result = ucmd()
+            .args(&["-P0", "-s100", "-I{}", "echo", "{}", "{}"])
+            .pipe_in(input.clone())
+            .fails_with_code(1);
+        // On macOS, echo writes each argument on its own.
+        let mut letters: Vec<_> = result.stdout_str().split_whitespace().collect();
+        letters.sort_unstable();
+        assert_eq!(letters.concat(), "aabbccddeeff");
+    }
+}
+
+#[test]
+fn xargs_parallel_runs_all_commands_before_exit_255() {
+    // Every command writes a file, the last one exits with 255.
+    let input = format!("{}--exit_with_urgent_failure", "x ".repeat(30));
+    for _ in 0..20 {
+        let temp_dir = tempfile::tempdir().unwrap();
+        ucmd()
+            .args(&["-P0", "-n1", &path_to_testing_commandline()])
+            .arg(temp_dir.path())
+            .pipe_in(input.clone())
+            .fails_with_code(124);
+        assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 31);
+    }
+}
+
+#[test]
+fn xargs_parallel_failure_wins_over_input_error() {
+    for procs in ["-P1", "-P2", "-P0"] {
+        ucmd()
+            .args(&[procs, "-n1", "this-file-does-not-exist"])
+            .pipe_in("a 'b")
+            .fails_with_code(127)
+            .no_stdout();
+    }
+}
+
+#[test]
 fn xargs_parallel_zero() {
     // `-P 0` runs as many commands at once as possible.
     for arg in ["-P0", "--max-procs=0"] {
