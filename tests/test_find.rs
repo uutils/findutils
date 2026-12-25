@@ -1233,6 +1233,198 @@ fn empty_reports_unreadable_directory() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Creates `old/sub/f` and the empty directory `old/empty`, last accessed and
+/// modified 40 days ago, in a new temporary directory.
+fn old_tree() -> tempfile::TempDir {
+    let temp_dir = Builder::new().prefix("find_old_").tempdir().unwrap();
+    let top = temp_dir.path().join("old");
+    fs::create_dir_all(top.join("sub")).unwrap();
+    fs::create_dir(top.join("empty")).unwrap();
+    File::create(top.join("sub").join("f")).unwrap();
+    let old = time::SystemTime::now() - time::Duration::from_secs(40 * 24 * 60 * 60);
+    for path in [
+        &top.join("sub").join("f"),
+        &top.join("sub"),
+        &top.join("empty"),
+        &top,
+    ] {
+        filetime::set_file_times(path, old.into(), old.into()).unwrap();
+    }
+    temp_dir
+}
+
+#[test]
+fn delete_removes_old_directory_after_its_contents() {
+    // Deleting old/sub/f makes old/sub new, which must not save it.
+    let temp_dir = old_tree();
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mindepth", "1", "-mtime", "+30", "-delete"])
+        .succeeds()
+        .no_output();
+    assert!(!temp_dir.path().join("old").exists());
+}
+
+#[test]
+fn delete_keeps_old_directory_after_its_new_contents() {
+    for start in ["", "old"] {
+        let temp_dir = old_tree();
+        let old = temp_dir.path().join("old");
+        fs::remove_file(old.join("sub").join("f")).unwrap();
+        // Set explicitly, a directory listing on Windows can still have the old time.
+        let now = time::SystemTime::now();
+        filetime::set_file_times(old.join("sub"), now.into(), now.into()).unwrap();
+        ucmd()
+            .arg(temp_dir.path().join(start))
+            .args(&["-type", "d", "-name", "[os]*", "-mtime", "-7", "-delete"])
+            .succeeds()
+            .no_output();
+        assert!(!old.join("sub").exists());
+        assert!(old.exists());
+    }
+}
+
+#[test]
+fn delete_removes_nested_empty_directories() {
+    // -empty looks at what is left of a directory, unlike the other tests.
+    let temp_dir = Builder::new().prefix("find_nested_").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("a").join("b").join("c")).unwrap();
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mindepth", "1", "-empty", "-delete"])
+        .succeeds()
+        .no_output();
+    assert!(!temp_dir.path().join("a").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn depth_uses_directory_metadata_from_before_its_contents() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for option in ["-P", "-H", "-L"] {
+        let temp_dir = Builder::new().prefix("find_depth_").tempdir().unwrap();
+        let dir = temp_dir.path().join("d");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        File::create(dir.join("sub").join("f")).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(dir.join("sub"), fs::Permissions::from_mode(0o755)).unwrap();
+        ucmd()
+            .current_dir(temp_dir.path())
+            .args(&[
+                option, "d", "-depth", "-type", "f", "-exec", "chmod", "700", "d", "d/sub", ";",
+                "-o", "-type", "d", "-printf", "%p %m\\n",
+            ])
+            .succeeds()
+            .stdout_only("d/sub 755\nd 755\n");
+        let mode = fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+// The tests of access times cannot fail on a file system that does not record
+// them, such as one mounted with noatime.
+
+#[test]
+fn delete_keeps_directories_with_old_access_time() {
+    // Reading a directory renews its access time, but find must not see that.
+    for test in [
+        &["-atime", "-30"][..],
+        &["-amin", "-60"],
+        &["-newerat", "2 days ago"],
+        &["-anewer", "ref"],
+    ] {
+        let temp_dir = old_tree();
+        File::create(temp_dir.path().join("ref")).unwrap();
+        ucmd()
+            .current_dir(temp_dir.path())
+            .args(&["old", "-mindepth", "1"])
+            .args(test)
+            .arg("-delete")
+            .succeeds()
+            .no_output();
+        assert!(temp_dir.path().join("old").join("empty").exists());
+    }
+}
+
+#[test]
+fn access_time_of_directories_is_from_before_reading_them() {
+    for start in [
+        &["-P", "old"][..],
+        &["-L", "old"],
+        &["-H", "old"],
+        #[cfg(unix)]
+        &["-L", "link"],
+        #[cfg(unix)]
+        &["-H", "link"],
+    ] {
+        for expression in [
+            &["-depth", "-atime", "-30"][..],
+            #[cfg(unix)]
+            &["-depth", "-used", "-20"],
+            // -empty reads the directory before -atime is reached
+            &["-empty", "-atime", "-30"],
+            &["-depth", "-empty", "-atime", "-30"],
+        ] {
+            let temp_dir = old_tree();
+            #[cfg(unix)]
+            symlink("old", temp_dir.path().join("link")).unwrap();
+            ucmd()
+                .current_dir(temp_dir.path())
+                .args(start)
+                .args(&["-type", "d"])
+                .args(expression)
+                .succeeds()
+                .no_output();
+        }
+    }
+}
+
+#[test]
+fn depth_order_with_depth_limits() {
+    let temp_dir = old_tree();
+    File::create(temp_dir.path().join("old").join("z")).unwrap();
+    for (options, expected) in [
+        (&[][..], "old/empty\nold/sub/f\nold/sub\nold/z\nold\n"),
+        (
+            &["-mindepth", "1"],
+            "old/empty\nold/sub/f\nold/sub\nold/z\n",
+        ),
+        (&["-mindepth", "2"], "old/sub/f\n"),
+        (&["-maxdepth", "1"], "old/empty\nold/sub\nold/z\nold\n"),
+        (&["-maxdepth", "0"], "old\n"),
+    ] {
+        ucmd()
+            .current_dir(temp_dir.path())
+            .args(&["old", "-depth", "-sorted"])
+            .args(options)
+            .succeeds()
+            .stdout_only(fix_up_slashes(expected));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn depth_quits_before_error_after_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for target in [".", "../unreadable"] {
+        let temp_dir = old_tree();
+        let unreadable = temp_dir.path().join("unreadable");
+        fs::create_dir(&unreadable).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        symlink(target, temp_dir.path().join("old").join("z")).unwrap();
+        ucmd()
+            .current_dir(temp_dir.path())
+            .args(&[
+                "-L", "old", "-depth", "-sorted", "-name", "sub", "-print", "-quit",
+            ])
+            .succeeds()
+            .stdout_only("old/sub\n");
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// Creates the links under test_data/links that the -printf tests read.
 fn create_printf_links() {
     #[cfg(unix)]
