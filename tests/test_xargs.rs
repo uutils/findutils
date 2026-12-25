@@ -1352,3 +1352,36 @@ fn xargs_eof_seekable_stdin() {
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "h1\nh2\nh3\n");
 }
+
+#[test]
+fn xargs_max_lines_does_not_split_line_over_size_limit() {
+    // With -L, a line that does not fit in -s is an error, not split into
+    // several commands (issue 1136).
+    for args in [
+        vec!["-L1", "-s11"],
+        vec!["-l", "-s11"],
+        vec!["--max-lines=1", "-s11"],
+    ] {
+        ucmd()
+            .args(&args)
+            .pipe_in("abc def\n")
+            .fails_with_code(1)
+            .stderr_contains("Error:")
+            .no_stdout();
+    }
+
+    // Lines that did fit and were already complete still run first.
+    ucmd()
+        .args(&["-L1", "-s11"])
+        .pipe_in("abc\ndef ghi\n")
+        .fails_with_code(1)
+        .stderr_contains("Error:")
+        .stdout_is("abc\n");
+
+    // A later -n overrides -L, so the line may be split again.
+    ucmd()
+        .args(&["-L1", "-s11", "-n5"])
+        .pipe_in("abc def\n")
+        .succeeds()
+        .stdout_is("abc\ndef\n");
+}
