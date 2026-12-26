@@ -964,6 +964,8 @@ where
     }
 }
 
+/// Reads items ended by the -0 or -d delimiter. Two delimiters in a row
+/// give an empty item, which is still an argument.
 struct ByteDelimitedArgumentReader<R: Read> {
     rd: BufReader<NonFatalPipeReader<R>>,
     delimiter: u8,
@@ -986,29 +988,21 @@ where
     R: Read,
 {
     fn next(&mut self) -> io::Result<Option<Argument>> {
-        Ok(loop {
-            let mut buf = vec![];
-            let bytes_read = self.rd.read_until(self.delimiter, &mut buf)?;
-            if bytes_read > 0 {
-                let need_to_trim_delimiter = buf[buf.len() - 1] == self.delimiter;
-                let bytes = if need_to_trim_delimiter {
-                    if buf.len() == 1 {
-                        // This was *only* a delimiter, so we didn't actually
-                        // read anything interesting. Try again.
-                        continue;
-                    }
-
-                    &buf[..buf.len() - 1]
-                } else {
-                    &buf[..]
-                };
-                break Some(Argument {
-                    arg: String::from_utf8_lossy(bytes).into_owned().into(),
-                    kind: ArgumentKind::HardTerminated,
-                });
-            }
-            break None;
-        })
+        let mut buf = vec![];
+        let bytes_read = self.rd.read_until(self.delimiter, &mut buf)?;
+        if bytes_read == 0 {
+            return Ok(None);
+        }
+        let need_to_trim_delimiter = buf[buf.len() - 1] == self.delimiter;
+        let bytes = if need_to_trim_delimiter {
+            &buf[..buf.len() - 1]
+        } else {
+            &buf[..]
+        };
+        Ok(Some(Argument {
+            arg: String::from_utf8_lossy(bytes).into_owned().into(),
+            kind: ArgumentKind::HardTerminated,
+        }))
     }
 }
 
@@ -2440,6 +2434,21 @@ mod tests {
     }
 
     #[test]
+    fn test_byte_delimited_reader_empty_items() {
+        // The final delimiter only ends the last item; it adds no empty one.
+        let mut reader = ByteDelimitedArgumentReader::new(
+            ChunkReader::new(vec![Chunk::Data(b"!ab!!"), Chunk::Data(b"!c!")]),
+            b'!',
+        );
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ab"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("c"));
+        assert_eq!(reader.next().unwrap(), None);
+    }
+
+    #[test]
     fn test_byte_delimited_reader() {
         let mut reader = ByteDelimitedArgumentReader::new(
             ChunkReader::new(vec![
@@ -2454,7 +2463,9 @@ mod tests {
 
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("abc"));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("de"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ef"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("gh"));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ij"));
         assert_eq!(reader.next().unwrap(), None);
