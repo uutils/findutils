@@ -66,6 +66,7 @@ use fs::FileSystemMatcher;
 use ls::Ls;
 use std::{
     cell::Cell,
+    collections::HashMap,
     error::Error,
     fs::{File, Metadata},
     io::{self, stderr, Write},
@@ -74,7 +75,7 @@ use std::{
     str::FromStr,
     time::SystemTime,
 };
-use uucore::error::strip_errno;
+use uucore::{error::strip_errno, fs::FileInformation};
 
 use super::error::{self, ParseError};
 use super::{Config, Dependencies};
@@ -348,8 +349,10 @@ pub fn build_top_level_matcher(
     args: &[&str],
     config: &mut Config,
 ) -> Result<Box<dyn Matcher>, Box<dyn Error>> {
+    let mut output_files = HashMap::new();
     let mut regex_type = RegexType::default();
-    let (_, top_level_matcher) = build_matcher_tree(args, config, &mut regex_type, 0, None)?;
+    let (_, top_level_matcher) =
+        build_matcher_tree(args, config, &mut regex_type, &mut output_files, 0, None)?;
 
     // -delete turns on -depth, under which -prune does nothing, so a -prune
     // meant to protect a directory from -delete would silently not.
@@ -536,7 +539,12 @@ fn parse_str_to_newer_args(input: &str) -> Option<(String, String)> {
 
 /// Opens (creating or truncating) the output file of `-fprint` and friends.
 /// `/dev/stdout` and `/dev/stderr` reuse the real streams, `None` means stdout.
-fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
+/// Actions whose paths lead to the same file, however spelled or linked, share
+/// one cursor.
+fn get_or_create_file(
+    path: &str,
+    output_files: &mut HashMap<FileInformation, File>,
+) -> Result<Option<File>, Box<dyn Error>> {
     if path == "/dev/stdout" {
         return Ok(None);
     }
@@ -554,8 +562,17 @@ fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
         #[cfg(any(unix, windows))]
         return Ok(Some(handle.into()));
     }
-    let file = File::create(path).map_err(Into::into);
-    Ok(Some(name_file(path, file)?))
+    // Truncating a file again is harmless: nothing is written while parsing.
+    let file = name_file(path, File::create(path).map_err(Into::into))?;
+    let identity = FileInformation::from_file(&file)?;
+    if let Some(shared) = output_files.get(&identity) {
+        return Ok(Some(shared.try_clone()?));
+    }
+    // WASI cannot duplicate handles; a lone output file must still work there.
+    if let Ok(shared) = file.try_clone() {
+        output_files.insert(identity, shared);
+    }
+    Ok(Some(file))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
@@ -852,6 +869,7 @@ fn build_matcher_tree(
     args: &[&str],
     config: &mut Config,
     regex_type: &mut RegexType,
+    output_files: &mut HashMap<FileInformation, File>,
     arg_index: usize,
     mut open_bracket: Option<usize>,
 ) -> Result<(usize, Box<dyn Matcher>), Box<dyn Error>> {
@@ -904,7 +922,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Printer::new(PrintDelimiter::Newline, file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -920,7 +938,7 @@ fn build_matcher_tree(
                 // Args + 1: output file path
                 // Args + 2: format string
                 i += 1;
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 let output_path = PathBuf::from(args[i]);
                 i += 1;
                 Some(
@@ -935,7 +953,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Printer::new(PrintDelimiter::Null, file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -953,7 +971,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Ls::new(file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -1347,7 +1365,7 @@ fn build_matcher_tree(
             }
             Predicate::OpenParen => {
                 let (new_arg_index, sub_matcher) =
-                    build_matcher_tree(args, config, regex_type, i + 1, Some(i))?;
+                    build_matcher_tree(args, config, regex_type, output_files, i + 1, Some(i))?;
                 i = new_arg_index;
                 Some(sub_matcher)
             }
@@ -2670,21 +2688,39 @@ mod tests {
     fn get_or_create_file_test() {
         use std::fs;
 
+        let mut output_files = HashMap::new();
+
         // remove file if hard link file exist.
         // But you can't delete a file that doesn't exist,
         // so ignore the error returned here.
         let _ = fs::remove_file("test_data/get_or_create_file_test");
 
         // test create file
-        let file = get_or_create_file("test_data/get_or_create_file_test");
-        assert!(file.is_ok());
+        let mut first = get_or_create_file("test_data/get_or_create_file_test", &mut output_files)
+            .unwrap()
+            .unwrap();
+        let mut second = get_or_create_file(
+            "test_data/../test_data/get_or_create_file_test",
+            &mut output_files,
+        )
+        .unwrap()
+        .unwrap();
 
-        let file = get_or_create_file("test_data/get_or_create_file_test");
-        assert!(file.is_ok());
+        // Both handles move the same cursor.
+        first.write_all(b"one ").unwrap();
+        second.write_all(b"two ").unwrap();
+        first.write_all(b"three").unwrap();
+        assert_eq!(
+            fs::read("test_data/get_or_create_file_test").unwrap(),
+            b"one two three"
+        );
 
         // A missing parent directory makes the creation fail even for root,
         // who could otherwise create (and truncate) any file.
-        let result = get_or_create_file("test_data/no_such_dir/get_or_create_file_test");
+        let result = get_or_create_file(
+            "test_data/no_such_dir/get_or_create_file_test",
+            &mut output_files,
+        );
         assert!(result.is_err());
 
         let _ = fs::remove_file("test_data/get_or_create_file_test");

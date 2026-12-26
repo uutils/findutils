@@ -2588,6 +2588,69 @@ fn find_fprint_dev_stderr_writes_to_standard_error() {
 }
 
 #[test]
+fn find_output_actions_share_same_file() {
+    let temp_dir = Builder::new()
+        .prefix("find_shared_output_")
+        .tempdir()
+        .unwrap();
+    let search_path = temp_dir.path().join("search");
+    fs::create_dir(&search_path).unwrap();
+    let out_file = temp_dir.path().join("output");
+    let search_path_str = search_path.to_str().unwrap();
+    let out_file_str = out_file.to_str().unwrap();
+
+    ucmd()
+        .args(&[
+            search_path_str,
+            "-maxdepth",
+            "0",
+            "-fprintf",
+            out_file_str,
+            "%p\n",
+            "-fprint0",
+            out_file_str,
+        ])
+        .succeeds()
+        .no_output();
+
+    let expected = format!("{search_path_str}\n{search_path_str}\0").into_bytes();
+    assert_eq!(fs::read(out_file).unwrap(), expected);
+}
+
+#[rstest::rstest]
+#[case::fprint_same_path("-fprint", "output")]
+#[case::fls_same_path("-fls", "output")]
+#[case::dot_prefix("-fprint", "./output")]
+#[case::through_parent("-fls", "search/../output")]
+#[case::hard_link("-fprint", "alias")]
+fn find_output_actions_share_file_under_other_names(
+    #[case] first_action: &str,
+    #[case] second_path: &str,
+) {
+    let temp_dir = Builder::new()
+        .prefix("find_output_alias_")
+        .tempdir()
+        .unwrap();
+    let out_file = temp_dir.path().join("output");
+    fs::create_dir(temp_dir.path().join("search")).unwrap();
+    File::create(&out_file).unwrap();
+    fs::hard_link(&out_file, temp_dir.path().join("alias")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["search", "-maxdepth", "0", first_action, "output"])
+        .args(&["-fprint", second_path])
+        .succeeds()
+        .no_output();
+
+    let contents = fs::read_to_string(out_file).unwrap();
+    let lines: Vec<_> = contents.lines().collect();
+    assert_eq!(lines.len(), 2, "{contents:?}");
+    assert!(lines[0].ends_with("search"), "{contents:?}");
+    assert_eq!(lines[1], "search");
+}
+
+#[test]
 fn find_follow() {
     ucmd()
         .args(&["test_data/links/link-f", "-follow"])
