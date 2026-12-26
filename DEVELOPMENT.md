@@ -110,6 +110,25 @@ Cargo:
 cargo test
 ```
 
+## Fuzzing
+
+The fuzzers in `fuzz/` run `find` and `xargs` with random arguments and compare the output and the
+exit status with those of GNU findutils. They need [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
+and a nightly toolchain:
+
+```shell
+cargo install cargo-fuzz
+cargo +nightly fuzz run fuzz_find
+cargo +nightly fuzz run fuzz_xargs
+```
+
+If the `find` or `xargs` in your `PATH` is not the GNU one, set `GNU_FIND` or `GNU_XARGS` to its path.
+
+A run stops at the first difference and saves it in `fuzz/artifacts/`. To collect several at once,
+add `-- -fork=4 -ignore_crashes=1`. Known differences that would hide all the others are left out
+of the generated arguments; put them back once they are fixed. The fuzzers work in
+`findutils-fuzz` in the temporary directory, which can be deleted afterwards.
+
 ## Code coverage report
 
 Code coverage report can be generated using [grcov](https://github.com/mozilla/grcov).
