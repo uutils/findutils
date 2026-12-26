@@ -93,6 +93,8 @@ pub struct WalkError {
     depth: Option<usize>,
     /// The io::Error::raw_os_error(), if known.
     raw: Option<i32>,
+    /// Whether a followed symbolic link leads back to one of its parent directories.
+    cycle: bool,
 }
 
 impl WalkError {
@@ -136,6 +138,12 @@ impl WalkError {
         #[cfg(not(unix))]
         return false;
     }
+
+    /// Check for a followed symbolic link that leads back to one of its parent directories.
+    /// WalkDir finds these itself, so there is no OS error for them.
+    pub fn is_cycle(&self) -> bool {
+        self.cycle
+    }
 }
 
 impl Display for WalkError {
@@ -163,6 +171,7 @@ impl From<&io::Error> for WalkError {
             path: None,
             depth: None,
             raw: e.raw_os_error(),
+            cycle: false,
         }
     }
 }
@@ -179,6 +188,7 @@ impl From<&walkdir::Error> for WalkError {
             path: e.path().map(std::borrow::ToOwned::to_owned),
             depth: Some(e.depth()),
             raw: e.io_error().and_then(std::io::Error::raw_os_error),
+            cycle: e.loop_ancestor().is_some(),
         }
     }
 }
