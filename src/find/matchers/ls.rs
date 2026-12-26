@@ -65,7 +65,7 @@ fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut Ma
 }
 
 impl Ls {
-    fn format_last_modified(metadata: &walkdir::Metadata) -> String {
+    fn format_last_modified(metadata: &std::fs::Metadata) -> String {
         metadata
             .modified()
             .ok()
@@ -98,7 +98,7 @@ impl Ls {
         mut out: impl Write,
         print_error_message: bool,
     ) {
-        use walkdir::os::unix::{FileTypeExt, MetadataExt};
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
         // GNU find prints one diagnostic for an entry whose stat fails (a
         // file removed after the directory read, a path too long, ...), sets
@@ -114,7 +114,7 @@ impl Ls {
         let inode_number = metadata.ino();
         // st_blocks counts 512-byte units; -ls shows 1 KiB ones
         let number_of_blocks = metadata.blocks().div_ceil(2);
-        let permission = uucore::fs::display_permissions_unix(metadata.mode(), true);
+        let permission = uucore::fs::display_permissions(metadata, true);
         let hard_links = metadata.nlink();
         let user = super::names::user_name(metadata.uid());
         let group = super::names::group_name(metadata.gid());
@@ -206,7 +206,7 @@ impl Ls {
         };
         #[cfg(windows)]
         let permission = {
-            use walkdir::os::windows::MetadataExt;
+            use std::os::windows::fs::MetadataExt;
             format_permissions(metadata.file_attributes())
         };
         #[cfg(not(windows))]

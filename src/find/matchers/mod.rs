@@ -67,7 +67,7 @@ use ls::Ls;
 use std::{
     cell::Cell,
     error::Error,
-    fs::File,
+    fs::{File, Metadata},
     io::{self, stderr, Write},
     path::{Path, PathBuf},
     rc::Rc,
@@ -75,7 +75,6 @@ use std::{
     time::SystemTime,
 };
 use uucore::error::strip_errno;
-use walkdir::Metadata;
 
 use super::error::{self, ParseError};
 use super::{Config, Dependencies};
@@ -125,9 +124,9 @@ impl Follow {
         let path = path.as_ref();
         self.metadata_with(0, |follow| {
             if follow {
-                walkdir::metadata(path)
+                path.metadata()
             } else {
-                walkdir::symlink_metadata(path)
+                path.symlink_metadata()
             }
         })
     }

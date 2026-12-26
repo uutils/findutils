@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
+use std::fs::Metadata;
 use std::io::IsTerminal;
 use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
 use std::ops::ControlFlow;
@@ -21,7 +22,6 @@ use std::rc::Rc;
 use std::time::SystemTime;
 use uucore::error::strip_errno;
 use walkdir::cursor::Cursor;
-use walkdir::Metadata;
 
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
@@ -395,7 +395,7 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
 /// The device an entry is on, or `None` if it is unknown.
 #[cfg(unix)]
 fn device(metadata: Option<&Metadata>) -> Option<u64> {
-    use walkdir::os::unix::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
     metadata.map(MetadataExt::dev)
 }
 
@@ -1252,7 +1252,7 @@ mod tests {
 
     #[test]
     fn find_ctime() {
-        let meta = walkdir::metadata("./test_data/simple/subdir/ABBBC".as_ref()).unwrap();
+        let meta = fs::metadata("./test_data/simple/subdir/ABBBC").unwrap();
 
         // metadata can return errors like StringError("creation time is not available on this platform currently")
         // so skip tests that won't pass due to shortcomings in std::fs.

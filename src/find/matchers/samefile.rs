@@ -39,7 +39,7 @@ impl Matcher for SameFileMatcher {
     fn matches(&self, file_info: &WalkEntry, _matcher_io: &mut MatcherIO) -> bool {
         #[cfg(unix)]
         {
-            use walkdir::os::unix::MetadataExt;
+            use std::os::unix::fs::MetadataExt;
 
             // The path may be too long to be looked up again.
             file_info.metadata().is_ok_and(|metadata| {

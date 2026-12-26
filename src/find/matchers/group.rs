@@ -8,7 +8,7 @@ use super::{ComparableValue, Matcher, MatcherIO, WalkEntry};
 #[cfg(unix)]
 use nix::unistd::Group;
 #[cfg(unix)]
-use walkdir::os::unix::MetadataExt;
+use std::os::unix::fs::MetadataExt;
 
 pub struct GroupMatcher {
     // Only read on Unix; the non-Unix `matches` implementation is a stub.
@@ -83,8 +83,8 @@ mod tests {
         use crate::find::tests::FakeDependencies;
         use nix::unistd::{Gid, Group};
         use std::fs::File;
+        use std::os::unix::fs::MetadataExt;
         use tempfile::Builder;
-        use walkdir::os::unix::MetadataExt;
 
         let deps = FakeDependencies::new();
         let mut matcher_io = deps.new_matcher_io();

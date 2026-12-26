@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use super::{FileType, Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
 
 #[cfg(unix)]
-use walkdir::os::unix::MetadataExt;
+use std::os::unix::prelude::MetadataExt;
 
 #[cfg(unix)]
 const STANDARD_BLOCK_SIZE: u64 = 512;
@@ -682,26 +682,8 @@ fn format_directive<'entry>(
             .unwrap()
             .to_string_lossy(),
 
-        #[cfg(not(unix))]
         FormatDirective::Permissions(PermissionsFormat::Symbolic) => {
-            let meta = meta()?;
-            let file_type = if meta.is_symlink() {
-                'l'
-            } else if meta.is_dir() {
-                'd'
-            } else {
-                '-'
-            };
-            let write = if meta.permissions().readonly() {
-                '-'
-            } else {
-                'w'
-            };
-            format!("{file_type}r{write}xr{write}xr{write}x").into()
-        }
-        #[cfg(unix)]
-        FormatDirective::Permissions(PermissionsFormat::Symbolic) => {
-            uucore::fs::display_permissions_unix(meta()?.mode(), true).into()
+            uucore::fs::display_permissions(meta()?, true).into()
         }
         #[cfg(not(unix))]
         FormatDirective::Permissions(PermissionsFormat::Octal) => "777".into(),

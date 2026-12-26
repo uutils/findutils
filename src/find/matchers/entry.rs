@@ -4,14 +4,12 @@ use std::cell::OnceCell;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
+use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use faccess::{AccessMode, PathExt};
 use walkdir::cursor::{CursorEntry, Dir, ReadDirBuffer};
-#[cfg(unix)]
-use walkdir::os::unix::FileTypeExt;
-use walkdir::Metadata;
 
 use super::Follow;
 
@@ -51,37 +49,47 @@ impl FileType {
     }
 }
 
-impl From<walkdir::FileType> for FileType {
-    fn from(t: walkdir::FileType) -> Self {
-        if t.is_dir() {
-            return Self::Directory;
-        }
-        if t.is_file() {
-            return Self::Regular;
-        }
-        if t.is_symlink() {
-            return Self::Symlink;
-        }
+/// Converts a file type that has the methods of the one of std.
+macro_rules! impl_from_file_type {
+    ($file_type:ty, $extension:path) => {
+        impl From<$file_type> for FileType {
+            fn from(t: $file_type) -> Self {
+                if t.is_dir() {
+                    return Self::Directory;
+                }
+                if t.is_file() {
+                    return Self::Regular;
+                }
+                if t.is_symlink() {
+                    return Self::Symlink;
+                }
 
-        #[cfg(unix)]
-        {
-            if t.is_fifo() {
-                return Self::Fifo;
-            }
-            if t.is_char_device() {
-                return Self::CharDevice;
-            }
-            if t.is_block_device() {
-                return Self::BlockDevice;
-            }
-            if t.is_socket() {
-                return Self::Socket;
+                #[cfg(unix)]
+                {
+                    use $extension as _;
+
+                    if t.is_fifo() {
+                        return Self::Fifo;
+                    }
+                    if t.is_char_device() {
+                        return Self::CharDevice;
+                    }
+                    if t.is_block_device() {
+                        return Self::BlockDevice;
+                    }
+                    if t.is_socket() {
+                        return Self::Socket;
+                    }
+                }
+
+                Self::Unknown
             }
         }
-
-        Self::Unknown
-    }
+    };
 }
+
+impl_from_file_type!(fs::FileType, std::os::unix::fs::FileTypeExt);
+impl_from_file_type!(walkdir::FileType, walkdir::os::unix::FileTypeExt);
 
 /// An error encountered while walking a file system.
 #[derive(Clone, Debug)]
@@ -234,6 +242,33 @@ fn open_step_by_step(path: &Path) -> io::Result<Dir> {
     components.try_fold(Dir::open(first)?, |dir, name| dir.open_dir(name))
 }
 
+/// Gets the metadata of `name` in `dir`. std only does it from a path or an
+/// open file, so open the file itself, without reading it.
+#[cfg(unix)]
+fn stat_at(dir: &Dir, name: &OsStr, follow: bool) -> io::Result<Metadata> {
+    use rustix::fs::{openat, Mode, OFlags};
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    let (open, no_follow) = (OFlags::PATH, OFlags::NOFOLLOW);
+    // There the file has to be readable.
+    #[cfg(target_vendor = "apple")]
+    let (open, no_follow) = (
+        OFlags::NONBLOCK,
+        OFlags::from_bits_retain(uucore::libc::O_SYMLINK as _),
+    );
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_vendor = "apple"
+    )))]
+    let (open, no_follow) = (OFlags::NONBLOCK, OFlags::NOFOLLOW);
+
+    let flags = if follow { open } else { open | no_follow };
+    let file = openat(dir, name, flags | OFlags::CLOEXEC, Mode::empty())?;
+    fs::File::from(file).metadata()
+}
+
 /// The path to show for a `path` found in the walk of `root`, if it is another.
 ///
 /// Leaving a directory drops what follows the last normal component of the
@@ -368,18 +403,16 @@ impl<'a> WalkEntry<'a> {
         self.follow.follow_at_depth(self.depth())
     }
 
-    /// The open parent directory and the name of this entry in it, if known.
-    ///
-    /// The system calls have to use it whenever they can, as there is no limit
-    /// on the length of [`path`](Self::path) but there is one on what they take.
+    /// The open parent directory and the name of this entry in it, if its path
+    /// may be longer than what system calls take.
     fn parent_dir(&self) -> Option<(&Dir, &OsStr)> {
+        if cfg!(not(unix)) || self.depth() == 0 || self.path().as_os_str().len() < LONG_PATH {
+            return None;
+        }
         if let Entry::Walked(ent, _) = &self.inner {
             if let Some(dir) = ent.parent() {
                 return Some((dir, ent.dir_entry().file_name()));
             }
-        }
-        if self.depth() == 0 || self.path().as_os_str().len() < LONG_PATH {
-            return None;
         }
         let dir = self
             .reopened_parent
@@ -389,11 +422,14 @@ impl<'a> WalkEntry<'a> {
 
     /// Get the metadata of this entry, bypassing the cache.
     pub(super) fn stat(&self, follow: bool) -> io::Result<Metadata> {
-        match (self.parent_dir(), follow) {
-            (Some((dir, name)), true) => dir.metadata(name),
-            (Some((dir, name)), false) => dir.symlink_metadata(name),
-            (None, true) => walkdir::metadata(self.path()),
-            (None, false) => walkdir::symlink_metadata(self.path()),
+        #[cfg(unix)]
+        if let Some((dir, name)) = self.parent_dir() {
+            return stat_at(dir, name, follow);
+        }
+        if follow {
+            self.path().metadata()
+        } else {
+            self.path().symlink_metadata()
         }
     }
 
@@ -426,8 +462,8 @@ impl<'a> WalkEntry<'a> {
         match (self.parent_dir(), is_dir) {
             (Some((dir, name)), true) => dir.remove_dir(name),
             (Some((dir, name)), false) => dir.remove_file(name),
-            (None, true) => std::fs::remove_dir(self.path()),
-            (None, false) => std::fs::remove_file(self.path()),
+            (None, true) => fs::remove_dir(self.path()),
+            (None, false) => fs::remove_file(self.path()),
         }
     }
 
@@ -473,7 +509,8 @@ impl<'a> WalkEntry<'a> {
         match &self.inner {
             Entry::Explicit(path, _) => {
                 if self.follow() {
-                    walkdir::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                    path.symlink_metadata()
+                        .is_ok_and(|m| m.file_type().is_symlink())
                 } else {
                     self.file_type().is_symlink()
                 }
