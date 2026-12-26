@@ -234,19 +234,20 @@ fn open_step_by_step(path: &Path) -> io::Result<Dir> {
     components.try_fold(Dir::open(first)?, |dir, name| dir.open_dir(name))
 }
 
-/// The path to show for an entry of the walk of `root`, if it is not `path`.
+/// The path to show for a `path` found in the walk of `root`, if it is another.
 ///
 /// Leaving a directory drops what follows the last normal component of the
 /// starting point, e.g. "dir//" and "dir/." both become "dir".
-fn respell(root: &Path, path: &Path, depth: usize) -> Option<PathBuf> {
-    let walked_root = path.ancestors().nth(depth)?;
-    if walked_root.as_os_str() == root.as_os_str() {
+fn respell(root: &Path, path: &Path) -> Option<PathBuf> {
+    let root_bytes = root.as_os_str().as_encoded_bytes();
+    if path.as_os_str().as_encoded_bytes().starts_with(root_bytes) {
         return None;
     }
-    if depth == 0 {
+    let below_root = path.strip_prefix(root).ok()?;
+    if below_root.as_os_str().is_empty() {
         return Some(root.into());
     }
-    Some(root.join(path.strip_prefix(walked_root).ok()?))
+    Some(root.join(below_root))
 }
 
 impl<'a> WalkEntry<'a> {
@@ -269,9 +270,7 @@ impl<'a> WalkEntry<'a> {
     ) -> Result<Self, WalkError> {
         let result = result.map_err(|e| {
             let mut e = WalkError::from(e);
-            if let (Some(path), Some(depth)) = (&e.path, e.depth) {
-                e.path = respell(root, path, depth).or(e.path);
-            }
+            e.path = e.path.map(|path| respell(root, &path).unwrap_or(path));
             e
         });
 
@@ -282,7 +281,7 @@ impl<'a> WalkEntry<'a> {
                     // DirEntry::file_type() is wrong for root symlinks when follow_root_links is set
                     Self::new(root, 0, follow)
                 } else {
-                    let path = respell(root, dir_entry.path(), dir_entry.depth());
+                    let path = respell(root, dir_entry.path());
                     Self {
                         inner: Entry::Walked(entry, path),
                         follow,
@@ -481,5 +480,27 @@ impl<'a> WalkEntry<'a> {
             }
             Entry::Walked(ent, _) => ent.dir_entry().path_is_symlink(),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[rstest::rstest]
+    #[case::same("top", "top/one", None)]
+    #[case::same_slashes("top//", "top//one", None)]
+    #[case::same_filesystem_root("/", "/one", None)]
+    #[case::slashes("top//", "top/one/two", Some("top//one/two"))]
+    #[case::dot("top/.", "top/one", Some("top/./one"))]
+    #[case::starting_point("top/", "top", Some("top/"))]
+    fn respell_keeps_the_starting_point(
+        #[case] root: &str,
+        #[case] path: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        let respelled = respell(root.as_ref(), path.as_ref());
+        // Compared as strings, since paths ignore the differences at stake.
+        assert_eq!(respelled.as_deref().and_then(Path::to_str), expected);
     }
 }
