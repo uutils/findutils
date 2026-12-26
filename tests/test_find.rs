@@ -383,6 +383,27 @@ fn mindepth_skips_broken_symlink_when_following() {
 }
 
 #[test]
+#[cfg(unix)]
+fn symlink_cycle_is_named_when_following() {
+    let temp_dir = Builder::new().prefix("find_cycle_").tempdir().unwrap();
+    let root = temp_dir.path();
+    fs::create_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink("..", root.join("dir/up")).unwrap();
+    File::create(root.join("file")).unwrap();
+
+    // The walk goes on after the cycle
+    ucmd()
+        .current_dir(root)
+        .args(&["-L", ".", "-sorted"])
+        .fails_with_code(1)
+        .stdout_is(".\n./dir\n./file\n")
+        .stderr_is(
+            "find: File system loop detected; \
+             the following directory is part of the cycle: './dir/up'\n",
+        );
+}
+
+#[test]
 fn expression_diagnostics_stay_out_of_the_way_of_scripts() {
     // A test harness captures stderr, so it is never a terminal and the error
     // must stay the single GNU-compatible line -- which is what the GNU and

@@ -449,6 +449,12 @@ fn process_dir(
                 ret = 1;
                 let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
+                    Some(path) if err.is_cycle() => writeln!(
+                        &mut stderr(),
+                        "{}: File system loop detected; the following directory is part of the cycle: '{}'",
+                        program_name(),
+                        path.display()
+                    ),
                     Some(path) => writeln!(
                         &mut stderr(),
                         "{}: '{}': {message}",
