@@ -14,7 +14,7 @@ use std::{
 
 use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
-use onig::{Regex, RegexOptions, Syntax};
+use onig::{Regex, RegexOptions};
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
 
@@ -241,13 +241,6 @@ pub struct ParsedInfo {
 }
 
 fn make_regex(ty: RegexType, config: &Config, pattern: &str) -> Result<Regex, onig::Error> {
-    let syntax = match ty {
-        RegexType::Emacs => Syntax::emacs(),
-        RegexType::Grep => Syntax::grep(),
-        RegexType::PosixBasic => Syntax::posix_basic(),
-        RegexType::PosixExtended => Syntax::posix_extended(),
-    };
-
     Regex::with_options(
         pattern,
         if config.ignore_case {
@@ -255,7 +248,7 @@ fn make_regex(ty: RegexType, config: &Config, pattern: &str) -> Result<Regex, on
         } else {
             RegexOptions::REGEX_OPTION_NONE
         },
-        syntax,
+        ty.syntax(),
     )
 }
 
