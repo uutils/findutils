@@ -1724,7 +1724,6 @@ fn xargs_command() -> clap::Command {
         .arg(
             Arg::new(options::MAX_LINES)
                 .short('L')
-                .long(options::MAX_LINES)
                 .allow_hyphen_values(true)
                 .help(
                     "Set the max number of lines from stdin to be passed to each \
@@ -1735,6 +1734,7 @@ fn xargs_command() -> clap::Command {
         .arg(
             Arg::new(options::MAX_LINES_L)
                 .short('l')
+                .long(options::MAX_LINES)
                 .num_args(0..=1)
                 // Like GNU getopt, only an attached value (`-l2`) is the
                 // option's: in `xargs -l echo`, echo is the command.
