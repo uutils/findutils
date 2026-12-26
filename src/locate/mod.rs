@@ -4,7 +4,6 @@
 
 use std::{
     borrow::Cow,
-    env,
     ffi::{CStr, CString},
     fs::{self, File},
     io::{self, stderr, BufRead, BufReader, Read, Write},
@@ -12,7 +11,7 @@ use std::{
     str::FromStr,
 };
 
-use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
+use clap::{self, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
 use onig::{Regex, RegexOptions, Syntax};
 use thiserror::Error;
@@ -330,7 +329,8 @@ impl TryFrom<ArgMatches> for ParsedInfo {
 
 fn uu_app() -> Command {
     Command::new("locate")
-        .version(crate_version!())
+        .version(crate::VERSION)
+        .about("Find files by name (part of uutils)")
         .args_override_self(true)
         .arg(
             Arg::new("all")

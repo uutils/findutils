@@ -580,6 +580,8 @@ fn print_help(deps: &dyn Dependencies) -> Result<(), io::Error> {
         &mut deps.get_output().borrow_mut(),
         r"Usage: find [path...] [expression]
 
+Search for files in a directory hierarchy (part of uutils).
+
 If no path is supplied then the current working directory is used by default.
 
 Options (before paths):
@@ -680,7 +682,7 @@ fn print_version(deps: &dyn Dependencies) -> Result<(), io::Error> {
     writeln!(
         &mut deps.get_output().borrow_mut(),
         "find {}",
-        env!("CARGO_PKG_VERSION")
+        crate::VERSION
     )
 }
 

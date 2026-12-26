@@ -1077,7 +1077,8 @@ fn xargs_help() {
             .args(&[option_style])
             .succeeds()
             .no_stderr()
-            .stdout_contains("--help");
+            .stdout_contains("--help")
+            .stdout_contains("part of uutils");
     }
 }
 
@@ -1092,10 +1093,10 @@ fn xargs_version() {
     for option_style in ["-V", "--version"] {
         let output = ucmd().args(&[option_style]).succeeds();
         let result = output.no_stderr();
-        assert!(
-            result.stdout_str().starts_with("xargs "),
-            "expected stdout to start with 'xargs ', got: {:?}",
-            result.stdout_str()
+        assert_eq!(
+            result.stdout_str(),
+            format!("xargs (uutils findutils) {}\n", env!("CARGO_PKG_VERSION")),
+            "unexpected version output for {option_style}"
         );
     }
 }

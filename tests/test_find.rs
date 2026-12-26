@@ -61,28 +61,25 @@ fn no_args() {
 fn find_version() {
     // Regression test: `find --version` used to print "find (Rust) X.Y.Z",
     // deviating from the format used by the other utilities. It must print
-    // "find X.Y.Z" to stdout and exit successfully.
+    // "find (uutils findutils) X.Y.Z" to stdout and exit successfully so the
+    // uutils implementation can be told apart from GNU find.
     let output = ucmd().arg("--version").succeeds();
     let result = output.no_stderr();
 
-    assert!(
-        result.stdout_str().starts_with("find "),
-        "expected stdout to start with 'find ', got: {:?}",
-        result.stdout_str()
+    assert_eq!(
+        result.stdout_str(),
+        format!("find (uutils findutils) {}\n", env!("CARGO_PKG_VERSION"))
     );
-    assert!(
-        !result.stdout_str().contains("(Rust)"),
-        "version output should not contain '(Rust)': {:?}",
-        result.stdout_str()
-    );
+}
 
-    let second_word = result.stdout_str().split_whitespace().nth(1).unwrap_or("");
+#[test]
+fn find_help_mentions_uutils() {
+    let output = ucmd().arg("--help").succeeds();
+    let result = output.no_stderr();
+
     assert!(
-        second_word
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit()),
-        "expected the second word to be the version number, got: {:?}",
+        result.stdout_str().contains("part of uutils"),
+        "expected help to mention uutils, got: {:?}",
         result.stdout_str()
     );
 }

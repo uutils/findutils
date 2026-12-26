@@ -10,6 +10,12 @@ pub mod updatedb;
 pub mod xargs;
 
 use std::ffi::OsStr;
+
+/// Version text printed after the utility name by `--version`.
+///
+/// It names the project so the uutils implementation can be told apart from
+/// GNU findutils, which prints `(GNU findutils)` in the same place.
+pub(crate) const VERSION: &str = concat!("(uutils findutils) ", env!("CARGO_PKG_VERSION"));
 use std::path::PathBuf;
 
 /// Split a `PATH`-style list of paths.
