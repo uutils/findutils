@@ -4,7 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use faccess::PathExt;
+use faccess::AccessMode;
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -17,13 +17,11 @@ pub enum AccessMatcher {
 
 impl Matcher for AccessMatcher {
     fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        let path = file_info.path();
-
-        match self {
-            Self::Readable => path.readable(),
-            Self::Writable => path.writable(),
-            Self::Executable => path.executable(),
-        }
+        file_info.is_accessible(match self {
+            Self::Readable => AccessMode::READ,
+            Self::Writable => AccessMode::WRITE,
+            Self::Executable => AccessMode::EXECUTE,
+        })
     }
 }
 

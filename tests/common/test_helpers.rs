@@ -91,7 +91,7 @@ pub fn fix_up_slashes(path: &str) -> String {
 /// A copy of `find::matchers::tests::get_dir_entry_for`.
 /// TODO: find out how to share #[cfg(test)] functions/structs between unit
 /// and integration tests.
-pub fn get_dir_entry_for(root: &str, path: &str) -> WalkEntry {
+pub fn get_dir_entry_for(root: &str, path: &str) -> WalkEntry<'static> {
     let root = fix_up_slashes(root);
     let root = Path::new(&root);
 

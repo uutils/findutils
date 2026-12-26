@@ -4,23 +4,24 @@ use std::cell::OnceCell;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
-use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
-#[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
-use walkdir::DirEntry;
+use faccess::{AccessMode, PathExt};
+use walkdir::cursor::{CursorEntry, Dir, ReadDirBuffer};
+#[cfg(unix)]
+use walkdir::os::unix::FileTypeExt;
+use walkdir::Metadata;
 
 use super::Follow;
 
 /// Wrapper for a directory entry.
 #[derive(Debug)]
-enum Entry {
+enum Entry<'a> {
     /// Wraps an explicit path and depth.
     Explicit(PathBuf, usize),
-    /// Wraps a WalkDir entry.
-    WalkDir(DirEntry),
+    /// Wraps an entry of the walk, with its path if it is not the one to show.
+    Walked(CursorEntry<'a>, Option<PathBuf>),
 }
 
 /// File types.
@@ -50,8 +51,8 @@ impl FileType {
     }
 }
 
-impl From<fs::FileType> for FileType {
-    fn from(t: fs::FileType) -> Self {
+impl From<walkdir::FileType> for FileType {
+    fn from(t: walkdir::FileType) -> Self {
         if t.is_dir() {
             return Self::Directory;
         }
@@ -196,13 +197,15 @@ impl From<&WalkError> for io::Error {
 
 /// A path encountered while walking a file system.
 #[derive(Debug)]
-pub struct WalkEntry {
+pub struct WalkEntry<'a> {
     /// The wrapped path/dirent.
-    inner: Entry,
+    inner: Entry<'a>,
     /// Whether to follow symlinks.
     follow: Follow,
     /// Cached metadata.
     meta: OnceCell<Result<Metadata, WalkError>>,
+    /// The parent directory, if the walk closed it and the path is too long.
+    reopened_parent: OnceCell<Option<Dir>>,
 }
 
 /// Directory prefix and basename of a Unix starting point, as used by
@@ -221,34 +224,70 @@ fn split_starting_point(bytes: &[u8]) -> (&[u8], &[u8]) {
     (&bytes[..start], &bytes[start..end])
 }
 
-impl WalkEntry {
+/// A length that system calls take everywhere: `PATH_MAX` is 1024 on macOS.
+const LONG_PATH: usize = 1000;
+
+/// Opens a directory whose path may be longer than what system calls take.
+fn open_step_by_step(path: &Path) -> io::Result<Dir> {
+    let mut components = path.components();
+    let first = components.next().ok_or(ErrorKind::NotFound)?;
+    components.try_fold(Dir::open(first)?, |dir, name| dir.open_dir(name))
+}
+
+/// The path to show for an entry of the walk of `root`, if it is not `path`.
+///
+/// Leaving a directory drops what follows the last normal component of the
+/// starting point, e.g. "dir//" and "dir/." both become "dir".
+fn respell(root: &Path, path: &Path, depth: usize) -> Option<PathBuf> {
+    let walked_root = path.ancestors().nth(depth)?;
+    if walked_root.as_os_str() == root.as_os_str() {
+        return None;
+    }
+    if depth == 0 {
+        return Some(root.into());
+    }
+    Some(root.join(path.strip_prefix(walked_root).ok()?))
+}
+
+impl<'a> WalkEntry<'a> {
     /// Create a new WalkEntry for a specific file.
     pub fn new(path: impl Into<PathBuf>, depth: usize, follow: Follow) -> Self {
         Self {
             inner: Entry::Explicit(path.into(), depth),
             follow,
             meta: OnceCell::new(),
+            reopened_parent: OnceCell::new(),
         }
     }
 
-    /// Convert a [walkdir::DirEntry] to a [WalkEntry].  Errors due to broken symbolic links will be
-    /// converted to valid entries, but other errors will be propagated.
+    /// Convert a [CursorEntry] of the walk of `root` to a [WalkEntry].  Errors due to broken
+    /// symbolic links will be converted to valid entries, but other errors will be propagated.
     pub fn from_walkdir(
-        result: walkdir::Result<DirEntry>,
+        result: Result<CursorEntry<'a>, walkdir::Error>,
+        root: &Path,
         follow: Follow,
     ) -> Result<Self, WalkError> {
-        let result = result.map_err(WalkError::from);
+        let result = result.map_err(|e| {
+            let mut e = WalkError::from(e);
+            if let (Some(path), Some(depth)) = (&e.path, e.depth) {
+                e.path = respell(root, path, depth).or(e.path);
+            }
+            e
+        });
 
         match result {
             Ok(entry) => {
-                let ret = if entry.depth() == 0 && follow != Follow::Never {
+                let dir_entry = entry.dir_entry();
+                let ret = if dir_entry.depth() == 0 && follow != Follow::Never {
                     // DirEntry::file_type() is wrong for root symlinks when follow_root_links is set
-                    Self::new(entry.path(), 0, follow)
+                    Self::new(root, 0, follow)
                 } else {
+                    let path = respell(root, dir_entry.path(), dir_entry.depth());
                     Self {
-                        inner: Entry::WalkDir(entry),
+                        inner: Entry::Walked(entry, path),
                         follow,
                         meta: OnceCell::new(),
+                        reopened_parent: OnceCell::new(),
                     }
                 };
                 Ok(ret)
@@ -256,12 +295,9 @@ impl WalkEntry {
             Err(e) if e.is_not_found() => {
                 // Detect broken symlinks and replace them with explicit entries
                 if let (Some(path), Some(depth)) = (e.path(), e.depth()) {
-                    if let Ok(meta) = path.symlink_metadata() {
-                        return Ok(Self {
-                            inner: Entry::Explicit(path.into(), depth),
-                            follow: Follow::Never,
-                            meta: Ok(meta).into(),
-                        });
+                    let entry = Self::new(path, depth, Follow::Never);
+                    if entry.metadata().is_ok() {
+                        return Ok(entry);
                     }
                 }
 
@@ -275,7 +311,8 @@ impl WalkEntry {
     pub fn path(&self) -> &Path {
         match &self.inner {
             Entry::Explicit(path, _) => path.as_path(),
-            Entry::WalkDir(ent) => ent.path(),
+            Entry::Walked(_, Some(path)) => path,
+            Entry::Walked(ent, None) => ent.dir_entry().path(),
         }
     }
 
@@ -283,7 +320,8 @@ impl WalkEntry {
     pub fn into_path(self) -> PathBuf {
         match self.inner {
             Entry::Explicit(path, _) => path,
-            Entry::WalkDir(ent) => ent.into_path(),
+            Entry::Walked(_, Some(path)) => path,
+            Entry::Walked(ent, None) => ent.dir_entry().path().to_path_buf(),
         }
     }
 
@@ -296,7 +334,7 @@ impl WalkEntry {
                     .next_back()
                     .map_or_else(|| path.as_os_str(), std::path::Component::as_os_str)
             }
-            Entry::WalkDir(ent) => ent.file_name(),
+            Entry::Walked(ent, _) => ent.dir_entry().file_name(),
         }
     }
 
@@ -322,7 +360,7 @@ impl WalkEntry {
     pub fn depth(&self) -> usize {
         match &self.inner {
             Entry::Explicit(_, depth) => *depth,
-            Entry::WalkDir(ent) => ent.depth(),
+            Entry::Walked(ent, _) => ent.dir_entry().depth(),
         }
     }
 
@@ -331,17 +369,91 @@ impl WalkEntry {
         self.follow.follow_at_depth(self.depth())
     }
 
-    /// Get the metadata on a cache miss.
-    fn get_metadata(&self) -> Result<Metadata, WalkError> {
-        self.follow.metadata_at_depth(self.path(), self.depth())
+    /// The open parent directory and the name of this entry in it, if known.
+    ///
+    /// The system calls have to use it whenever they can, as there is no limit
+    /// on the length of [`path`](Self::path) but there is one on what they take.
+    fn parent_dir(&self) -> Option<(&Dir, &OsStr)> {
+        if let Entry::Walked(ent, _) = &self.inner {
+            if let Some(dir) = ent.parent() {
+                return Some((dir, ent.dir_entry().file_name()));
+            }
+        }
+        if self.depth() == 0 || self.path().as_os_str().len() < LONG_PATH {
+            return None;
+        }
+        let dir = self
+            .reopened_parent
+            .get_or_init(|| open_step_by_step(self.path().parent()?).ok());
+        Some((dir.as_ref()?, self.file_name()))
+    }
+
+    /// Get the metadata of this entry, bypassing the cache.
+    pub(super) fn stat(&self, follow: bool) -> io::Result<Metadata> {
+        match (self.parent_dir(), follow) {
+            (Some((dir, name)), true) => dir.metadata(name),
+            (Some((dir, name)), false) => dir.symlink_metadata(name),
+            (None, true) => walkdir::metadata(self.path()),
+            (None, false) => walkdir::symlink_metadata(self.path()),
+        }
+    }
+
+    /// Read the target of this symbolic link.
+    pub(super) fn read_link(&self) -> io::Result<PathBuf> {
+        #[cfg(unix)]
+        if let Some((dir, name)) = self.parent_dir() {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+
+            let target = rustix::fs::readlinkat(dir, name, Vec::new())?;
+            return Ok(OsString::from_vec(target.into_bytes()).into());
+        }
+        self.path().read_link()
+    }
+
+    /// Check whether this directory has no entries.
+    pub(super) fn is_empty_dir(&self) -> io::Result<bool> {
+        let dir = match self.parent_dir() {
+            Some((dir, name)) => dir.open_dir(name),
+            None => Dir::open(self.path()),
+        }?;
+        let mut entries = dir.read_dir(ReadDirBuffer::new())?;
+        entries.next().transpose().map(|entry| entry.is_none())
+    }
+
+    /// Remove this entry, which has to be empty if it is a directory.
+    pub(super) fn remove(&self) -> io::Result<()> {
+        let is_dir = self.file_type().is_dir() && !self.path_is_symlink();
+        match (self.parent_dir(), is_dir) {
+            (Some((dir, name)), true) => dir.remove_dir(name),
+            (Some((dir, name)), false) => dir.remove_file(name),
+            (None, true) => std::fs::remove_dir(self.path()),
+            (None, false) => std::fs::remove_file(self.path()),
+        }
+    }
+
+    /// Check whether the current user has this access to the entry.
+    pub(super) fn is_accessible(&self, mode: AccessMode) -> bool {
+        #[cfg(unix)]
+        if let Some((dir, name)) = self.parent_dir() {
+            use rustix::fs::{accessat, Access, AtFlags};
+
+            let access = match mode {
+                AccessMode::READ => Access::READ_OK,
+                AccessMode::WRITE => Access::WRITE_OK,
+                _ => Access::EXEC_OK,
+            };
+            return accessat(dir, name, access, AtFlags::EACCESS).is_ok();
+        }
+        self.path().access(mode).is_ok()
     }
 
     /// Get the [Metadata] for this entry, following symbolic links if appropriate.
     /// Multiple calls to this function will cache and re-use the same [Metadata].
     pub fn metadata(&self) -> Result<&Metadata, WalkError> {
-        let result = self.meta.get_or_init(|| match &self.inner {
-            Entry::Explicit(_, _) => Ok(self.get_metadata()?),
-            Entry::WalkDir(ent) => Ok(ent.metadata()?),
+        let result = self.meta.get_or_init(|| {
+            self.follow
+                .metadata_with(self.depth(), |follow| self.stat(follow))
         });
         result.as_ref().map_err(std::clone::Clone::clone)
     }
@@ -352,7 +464,7 @@ impl WalkEntry {
             Entry::Explicit(_, _) => self
                 .metadata()
                 .map_or(FileType::Unknown, |m| m.file_type().into()),
-            Entry::WalkDir(ent) => ent.file_type().into(),
+            Entry::Walked(ent, _) => ent.dir_entry().file_type().into(),
         }
     }
 
@@ -362,13 +474,12 @@ impl WalkEntry {
         match &self.inner {
             Entry::Explicit(path, _) => {
                 if self.follow() {
-                    path.symlink_metadata()
-                        .is_ok_and(|m| m.file_type().is_symlink())
+                    walkdir::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
                 } else {
                     self.file_type().is_symlink()
                 }
             }
-            Entry::WalkDir(ent) => ent.path_is_symlink(),
+            Entry::Walked(ent, _) => ent.dir_entry().path_is_symlink(),
         }
     }
 }

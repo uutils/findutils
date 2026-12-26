@@ -37,6 +37,16 @@ impl SameFileMatcher {
 
 impl Matcher for SameFileMatcher {
     fn matches(&self, file_info: &WalkEntry, _matcher_io: &mut MatcherIO) -> bool {
+        #[cfg(unix)]
+        {
+            use walkdir::os::unix::MetadataExt;
+
+            // The path may be too long to be looked up again.
+            file_info.metadata().is_ok_and(|metadata| {
+                metadata.dev() == self.info.dev() && metadata.ino() == self.info.inode()
+            })
+        }
+        #[cfg(not(unix))]
         if let Ok(info) = get_file_info(file_info.path(), file_info.follow()) {
             info == self.info
         } else {

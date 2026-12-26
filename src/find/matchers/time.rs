@@ -5,12 +5,12 @@
 // https://opensource.org/licenses/MIT.
 
 use std::error::Error;
-use std::fs::{self, Metadata};
 use std::io::{stderr, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+use walkdir::os::unix::MetadataExt;
+use walkdir::Metadata;
 
 use super::{ComparableValue, Follow, Matcher, MatcherIO, WalkEntry};
 
@@ -125,7 +125,7 @@ pub struct NewerOptionMatcher {
 
 impl NewerOptionMatcher {
     pub fn new(x_option: &str, y_option: &str, path_to_file: &str) -> Result<Self, Box<dyn Error>> {
-        let metadata = fs::metadata(path_to_file)?;
+        let metadata = walkdir::metadata(path_to_file.as_ref())?;
         let x_option = NewerOptionType::from_str(x_option);
         let y_option = NewerOptionType::from_str(y_option);
         Ok(Self {
@@ -219,7 +219,7 @@ impl Matcher for NewerTimeMatcher {
     }
 }
 
-/// Provide access to the *change* timestamp, since std::fs::Metadata doesn't expose it.
+/// Provide access to the *change* timestamp, since Metadata doesn't expose it.
 pub trait ChangeTime {
     /// Returns the time of the last change to the metadata.
     fn changed(&self) -> std::io::Result<SystemTime>;
