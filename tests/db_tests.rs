@@ -171,7 +171,7 @@ fn test_locate_regex(#[case] input: &str) {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
         .args([
-            "abbbc",
+            r"\<abb[[:alpha:]]c$",
             "--regex",
             format!("--regextype={input}").as_str(),
             DB_FLAG,

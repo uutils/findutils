@@ -6,7 +6,9 @@
 
 use std::{error::Error, fmt, str::FromStr};
 
-use onig::{EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax};
+use onig::{
+    EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator,
+};
 use uucore::i18n::{get_ctype_encoding, UEncoding};
 
 use super::{Matcher, MatcherIO, WalkEntry};
@@ -47,6 +49,75 @@ impl RegexType {
         Self::PosixBasic,
         Self::PosixExtended,
     ];
+
+    /// Get the Oniguruma syntax for this type, with the operators of GNU find.
+    fn syntax(self) -> Syntax {
+        let mut syntax = *match self {
+            Self::Emacs => Syntax::emacs(),
+            Self::Grep => Syntax::grep(),
+            Self::PosixBasic => Syntax::posix_basic(),
+            Self::PosixExtended => Syntax::posix_extended(),
+        };
+        // GNU find has no \n or \t, they are plain letters. The flag also turns on \y, which
+        // matches between any two characters.
+        syntax.disable_operators(SyntaxOperator::SYNTAX_OPERATOR_ESC_CONTROL_CHARS);
+        syntax.enable_operators(
+            SyntaxOperator::SYNTAX_OPERATOR_POSIX_BRACKET
+                | SyntaxOperator::SYNTAX_OPERATOR_ESC_W_WORD
+                | SyntaxOperator::SYNTAX_OPERATOR_ESC_S_WHITE_SPACE
+                | SyntaxOperator::SYNTAX_OPERATOR_ESC_B_WORD_BOUND
+                | SyntaxOperator::SYNTAX_OPERATOR_ESC_LTGT_WORD_BEGIN_END
+                | SyntaxOperator::SYNTAX_OPERATOR_ESC_GNU_BUF_ANCHOR,
+        );
+        // The onig crate has no names for the flags given as numbers here.
+        if self == Self::Emacs {
+            // ONIG_SYN_BRE_ANCHOR_AT_EDGE_OF_SUBEXP, without which the $ in a$b is an anchor, and
+            // ONIG_SYN_ALLOW_EMPTY_RANGE_IN_CC.
+            syntax.set_behavior(SyntaxBehavior::from_bits_retain((1 << 14) | (1 << 22)));
+        }
+        if self == Self::PosixBasic {
+            // ONIG_SYN_OP_ESC_PLUS_ONE_INF and ONIG_SYN_OP_ESC_QMARK_ZERO_ONE
+            let plus_and_question_mark = SyntaxOperator::from_bits_retain((1 << 5) | (1 << 7));
+            syntax.enable_operators(
+                SyntaxOperator::SYNTAX_OPERATOR_ESC_VBAR_ALT | plus_and_question_mark,
+            );
+        }
+        syntax
+    }
+
+    /// Compile `pattern` for find and locate.
+    pub(crate) fn compile(
+        self,
+        pattern: &str,
+        ignore_case: bool,
+        encoding: UEncoding,
+    ) -> Result<Regex, Box<dyn Error>> {
+        let (pattern, options) = if ignore_case {
+            // GNU find never matches a lower case letter that is escaped then, but Oniguruma does.
+            // Skip bracket expressions, where a backslash is an ordinary character.
+            let escapes = regex::Regex::new(
+                r"(?s)\[\^?\]?(?:\[:[a-z]+:\]|[^\]])*(?:\]|$)|\\([ac-rt-vx-z])|\\.",
+            )?;
+            let nothing = "[^[:ascii:][:^ascii:]]";
+            let pattern = escapes.replace_all(pattern, |c: &regex::Captures| {
+                c.get(1).map_or(&c[0], |_| nothing).to_owned()
+            });
+            (pattern, RegexOptions::REGEX_OPTION_IGNORECASE)
+        } else {
+            (pattern.into(), RegexOptions::REGEX_OPTION_NONE)
+        };
+        let syntax = self.syntax();
+        let regex = match encoding {
+            UEncoding::Utf8 => Regex::with_options(&pattern, options, &syntax),
+            // Every byte is a character in the C locale.
+            UEncoding::Ascii => Regex::with_options_and_encoding(
+                EncodedBytes::ascii(pattern.as_bytes()),
+                options,
+                &syntax,
+            ),
+        }?;
+        Ok(regex)
+    }
 }
 
 impl fmt::Display for RegexType {
@@ -87,30 +158,11 @@ impl RegexMatcher {
         pattern: &str,
         ignore_case: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let syntax = match regex_type {
-            RegexType::Emacs => Syntax::emacs(),
-            RegexType::Grep => Syntax::grep(),
-            RegexType::PosixBasic => Syntax::posix_basic(),
-            RegexType::PosixExtended => Syntax::posix_extended(),
-        };
-
-        let options = if ignore_case {
-            RegexOptions::REGEX_OPTION_IGNORECASE
-        } else {
-            RegexOptions::REGEX_OPTION_NONE
-        };
-
         let encoding = get_ctype_encoding();
-        let regex = match encoding {
-            UEncoding::Utf8 => Regex::with_options(pattern, options, syntax),
-            // Every byte is a character in the C locale.
-            UEncoding::Ascii => Regex::with_options_and_encoding(
-                EncodedBytes::ascii(pattern.as_bytes()),
-                options,
-                syntax,
-            ),
-        }?;
-        Ok(Self { regex, encoding })
+        Ok(Self {
+            regex: regex_type.compile(pattern, ignore_case, encoding)?,
+            encoding,
+        })
     }
 }
 
