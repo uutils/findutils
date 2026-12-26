@@ -1329,6 +1329,97 @@ fn regex_uses_locale_encoding(
         .stdout_is_bytes(expected);
 }
 
+#[rstest::rstest]
+#[case("emacs", r".*\y.*", "y")]
+#[case("emacs", r".*/\n", "n")]
+#[case("posix-extended", r".*\Y.*", "Y")]
+#[case("posix-basic", r".*/\t", "t")]
+#[case("emacs", ".*$.*", "a$b")]
+#[case("emacs", ".*^.*", "a^b")]
+fn regex_type_ordinary_characters(
+    #[case] regex_type: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    // Y and y are the same file on macOS and Windows.
+    for name in ["a", "n", "t", expected] {
+        File::create(temp_dir.path().join(name)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[".", "-regextype", regex_type, "-regex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(fix_up_slashes(&format!("./{expected}\n")));
+}
+
+#[rstest::rstest]
+#[case("emacs", "d/[[:digit:]]+", "12")]
+#[case("emacs", r"d/\w\s\w", "a b")]
+#[case("emacs", "d/a[z-a]?b", "ab")]
+#[case("grep", r"d/a\Sb", "a+b")]
+#[case("posix-basic", r"d/\(12\|x\)", "12")]
+#[case("posix-basic", r"d/\w*b", "ab")]
+#[case("posix-extended", r"d/\w+\>\Sb", "a+b")]
+#[case("posix-extended", r"\`d/a\Bb\'", "ab")]
+#[case("sed", r"d/a\+b", "ab")]
+#[case("sed", r"d/[^[:space:]]a\?b", "ab")]
+fn regex_type_gnu_operators(
+    #[case] regex_type: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    for name in ["12", "a b", "a+b", "ab"] {
+        File::create(temp_dir.path().join("d").join(name)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["d", "-regextype", regex_type, "-regex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(fix_up_slashes(&format!("d/{expected}\n")));
+}
+
+#[rstest::rstest]
+#[case(r"d/.*\t.*", "")]
+#[case(r"d/.*\(t\|\t\)", "T")]
+#[case(r"d/\q?[\a]", "a")]
+fn iregex_escaped_lower_case_letter(#[case] pattern: &str, #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    for name in ["a", "T"] {
+        File::create(temp_dir.path().join("d").join(name)).unwrap();
+    }
+
+    let output = if expected.is_empty() {
+        String::new()
+    } else {
+        fix_up_slashes(&format!("d/{expected}\n"))
+    };
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["d", "-iregex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(output);
+}
+
+#[test]
+fn iregex_unclosed_bracket() {
+    ucmd()
+        .args(&["test_data/simple", "-iregex", r".*[\t"])
+        .fails()
+        .no_stdout();
+}
+
 #[test]
 fn empty_files() {
     let temp_dir = Builder::new().prefix("find_cmd_").tempdir().unwrap();
