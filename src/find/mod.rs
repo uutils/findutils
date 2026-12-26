@@ -1462,6 +1462,41 @@ mod tests {
     }
 
     #[test]
+    fn daystart_counts_minutes_from_the_end_of_today() {
+        // Use a fixed clock, so that the test can't run across midnight.
+        let evening = jiff::civil::date(2025, 1, 15)
+            .at(18, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
+        let now = SystemTime::try_from(evening.timestamp()).unwrap();
+        let dir = Builder::new().prefix("daystart").tempdir().unwrap();
+        for (name, hours) in [("today", 17), ("yesterday", 19)] {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            let time = now - Duration::from_secs(hours * 3600);
+            file.set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+                .unwrap();
+        }
+
+        let root = dir.path().to_str().unwrap();
+        for option in ["-amin", "-mmin"] {
+            for (args, expected) in [
+                (vec![option, "-1440"], "today\nyesterday\n"),
+                (vec!["-daystart", option, "-1440"], "today\n"),
+                (vec!["-daystart", option, "+1440"], "yesterday\n"),
+            ] {
+                let mut deps = FakeDependencies::new();
+                deps.set_time(now);
+                let mut all = vec!["find", root, "-sorted", "-type", "f"];
+                all.extend(&args);
+                all.extend(["-printf", "%f\n"]);
+
+                assert_eq!(find_main(&all, &deps), 0);
+                assert_eq!(deps.get_output_as_string(), expected, "{args:?}");
+            }
+        }
+    }
+
+    #[test]
     fn find_size() {
         let deps = FakeDependencies::new();
         // only look at files because the "size" of a directory is a system (and filesystem)
