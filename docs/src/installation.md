@@ -18,6 +18,19 @@ You can also [build findutils from source](build.md).
 cargo install findutils
 ```
 
+## Manual pages
+
+Generate the section 1 pages from the repository root. The generator uses
+the same command definitions as `locate`, `updatedb` and `xargs`. It also
+copies the handwritten page for `find`, which has its own expression parser.
+
+```sh
+cargo run --locked --example manpages -- stage/share/man/man1
+man -M "$PWD/stage/share/man" 1 find
+```
+
+Use a separate prefix if your system already ships pages with these names.
+
 ## Linux
 
 ### Debian

@@ -40,6 +40,7 @@ signal-hook = "0.4"
 rustix = { version = "1.1.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+clap_mangen = { version = "0.3", features = ["env"] }
 criterion = { version = "6.1.0", package = "codspeed-criterion-compat" }
 assert_cmd = "2"
 ctor = "1.0"
