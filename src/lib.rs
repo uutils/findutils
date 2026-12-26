@@ -29,6 +29,18 @@ pub(crate) fn split_paths(paths: &OsStr) -> impl Iterator<Item = PathBuf> + '_ {
         .map(bytes_to_path)
 }
 
+/// Make waiting for a child work even if the caller ignores SIGCHLD.
+///
+/// An ignored SIGCHLD is inherited, and the kernel then discards the exit status
+/// of every child. Children start with the default action, as with GNU findutils.
+pub fn install_sigchld() {
+    #[cfg(unix)]
+    {
+        extern "C" fn chld(_: std::ffi::c_int) {}
+        let _ = uucore::signals::install_signal_handler(uucore::libc::SIGCHLD, chld);
+    }
+}
+
 /// Decode raw bytes into a path.
 ///
 /// On Unix a path is an arbitrary byte string, so the bytes are used verbatim. On other

@@ -75,6 +75,25 @@ pub fn path_to_testing_commandline() -> String {
     env!("CARGO_BIN_EXE_testing-commandline").to_string()
 }
 
+/// A command that starts with SIGCHLD ignored, as if its caller ignored it.
+#[cfg(unix)]
+pub fn command_ignoring_sigchld(program: &str) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    use uucore::libc::{signal, SIGCHLD, SIG_ERR, SIG_IGN};
+
+    let mut command = std::process::Command::new(program);
+    // SAFETY: the closure only calls signal(), which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if signal(SIGCHLD, SIG_IGN) == SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
+}
+
 #[cfg(windows)]
 /// A copy of find::tests::fix_up_slashes.
 /// TODO: find out how to share #[cfg(test)] functions/structs between unit
