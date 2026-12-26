@@ -587,8 +587,11 @@ impl RunningCommands {
         self.changed.notify_all();
     }
 
-    fn status(&self, command: &mut ExecCommand) -> io::Result<ExitStatus> {
-        self.run(|| command.spawn(), |mut child| child.wait())
+    fn status(&self, command: &mut ExecCommand, close_stdin: bool) -> io::Result<ExitStatus> {
+        self.run(
+            || crate::retry_with_shell(command.spawn(), command, close_stdin),
+            |mut child| child.wait(),
+        )
     }
 
     fn run<C, R>(
@@ -693,7 +696,8 @@ impl CommandBuilder<'_> {
             Some(command) => command,
             None => self.options.command_for(self.replacement.as_deref())?,
         };
-        if self.options.close_stdin {
+        let close_stdin = self.options.close_stdin;
+        if close_stdin {
             command.stdin(Stdio::null());
         }
 
@@ -702,7 +706,7 @@ impl CommandBuilder<'_> {
         }
 
         let result = match &self.options.action {
-            ExecAction::Command(_) => match running.status(&mut command) {
+            ExecAction::Command(_) => match running.status(&mut command, close_stdin) {
                 Ok(status) => {
                     if status.success() {
                         Ok(CommandResult::Success)
