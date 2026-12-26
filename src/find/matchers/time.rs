@@ -702,7 +702,7 @@ mod tests {
     #[test]
     fn get_local_midnight_fallback_on_out_of_range() {
         let mut deps = FakeDependencies::new();
-        let out_of_range = SystemTime::UNIX_EPOCH + Duration::from_secs(300_000_000_000);
+        let out_of_range = SystemTime::UNIX_EPOCH + Duration::from_mins(5_000_000_000);
         deps.set_time(out_of_range);
         let time = get_time(&mut deps.new_matcher_io(), true);
         assert_eq!(time, out_of_range);
@@ -929,7 +929,7 @@ mod tests {
         assert!(newer(t, 999_999_999_999));
 
         // Times before 1970 keep their sign.
-        let t = UNIX_EPOCH - Duration::from_secs(300_000_000);
+        let t = UNIX_EPOCH - Duration::from_mins(5_000_000);
         assert!(!newer(t, -200_000_000_000));
         assert!(newer(t, -400_000_000_000));
 
