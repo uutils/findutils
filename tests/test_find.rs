@@ -3828,7 +3828,7 @@ fn more_levels_than_open_files(#[case] name: &str) {
     let find = env!("CARGO_BIN_EXE_find");
     let result = TestScenario::new("find")
         .cmd("sh")
-        .args(&["-c", r#"ulimit -n 200; "$0" "$1" -name leaf -size 0"#, find])
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -name leaf -size 0"#, find])
         .arg(temp_dir.path())
         .succeeds();
     result.no_stderr();
@@ -3836,11 +3836,7 @@ fn more_levels_than_open_files(#[case] name: &str) {
 
     TestScenario::new("find")
         .cmd("sh")
-        .args(&[
-            "-c",
-            r#"ulimit -n 200; "$0" "$1" -mindepth 1 -delete"#,
-            find,
-        ])
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -mindepth 1 -delete"#, find])
         .arg(temp_dir.path())
         .succeeds()
         .no_output();

@@ -405,9 +405,23 @@ fn device(_metadata: Option<&Metadata>) -> Option<u64> {
 }
 
 /// How many directories to keep open. Beyond that, the ones closest to the
-/// starting point are closed and their remaining entries accessed by path. It
-/// has to stay below the usual limits, 256 on macOS.
-const MAX_OPEN: usize = 128;
+/// starting point are closed and their remaining entries accessed by path.
+fn max_open_dirs() -> usize {
+    const MAX: usize = 128;
+
+    #[cfg(unix)]
+    {
+        use rustix::process::{getrlimit, Resource};
+
+        // Leave the other half to the output files, -exec and so on.
+        let limit = getrlimit(Resource::Nofile).current;
+        limit.map_or(MAX, |limit| {
+            usize::try_from(limit / 2).unwrap_or(MAX).clamp(4, MAX)
+        })
+    }
+    #[cfg(not(unix))]
+    MAX
+}
 
 fn process_dir(
     dir: &str,
@@ -430,7 +444,7 @@ fn process_dir(
         .same_file_system(config.same_file_system)
         .follow_links(config.follow == Follow::Always)
         .follow_root_links(config.follow != Follow::Never)
-        .max_open(MAX_OPEN);
+        .max_open(max_open_dirs());
     if config.sorted_output {
         builder = builder.sort_by_file_name();
     }
