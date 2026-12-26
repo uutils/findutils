@@ -8,7 +8,7 @@ pub mod error;
 pub mod matchers;
 
 use error::ParseError;
-use matchers::{Follow, WalkEntry};
+use matchers::{Follow, WalkEntry, WalkError};
 use std::cell::RefCell;
 use std::env;
 use std::error::Error;
@@ -402,6 +402,62 @@ fn device(_metadata: Option<&Metadata>) -> Option<u64> {
     None
 }
 
+/// The walk through a starting point.
+///
+/// `WalkDir::contents_first` returns a directory only after its contents, when
+/// reading it has already renewed its access time and -delete or -exec may have
+/// changed it further. So -depth is done here: a directory is held back, with
+/// the metadata it had before, until its contents are done. With -sorted, walkdir
+/// has already read the directory by then, and the access time is the later one.
+struct Walk {
+    entries: walkdir::IntoIter,
+    follow: Follow,
+    depth_first: bool,
+    /// The directories whose contents are not finished, outermost first.
+    held: Vec<WalkEntry>,
+    /// What comes after them, if some of them are now finished.
+    next: Option<Result<WalkEntry, WalkError>>,
+}
+
+impl Iterator for Walk {
+    type Item = Result<WalkEntry, WalkError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut walk = || {
+            let result = self.entries.next()?;
+            Some(WalkEntry::from_walkdir(result, self.follow))
+        };
+        if !self.depth_first {
+            return walk();
+        }
+        loop {
+            let Some(result) = self.next.take().or_else(&mut walk) else {
+                return self.held.pop().map(Ok);
+            };
+            let finished = self.held.last().is_some_and(|dir| match &result {
+                Ok(entry) => dir.depth() >= entry.depth(),
+                // An error from reading `dir` has its depth too, but comes before it.
+                Err(err) => {
+                    err.depth().is_some_and(|depth| dir.depth() >= depth)
+                        && err.path() != Some(dir.path())
+                }
+            });
+            if finished {
+                self.next = Some(result);
+                return self.held.pop().map(Ok);
+            }
+            match result {
+                Ok(entry) if entry.file_type().is_dir() => {
+                    // Only fills the cache: an error is reported by what uses the metadata.
+                    let _ = entry.metadata();
+                    self.held.push(entry);
+                }
+                result => return Some(result),
+            }
+        }
+    }
+}
+
 fn process_dir(
     dir: &str,
     config: &Config,
@@ -417,7 +473,6 @@ fn process_dir(
     }
 
     let mut walkdir = WalkDir::new(dir)
-        .contents_first(config.depth_first)
         .max_depth(config.max_depth)
         .min_depth(config.min_depth)
         .same_file_system(config.same_file_system)
@@ -438,12 +493,18 @@ fn process_dir(
 
     // Slightly yucky loop handling here :-(. See docs for
     // WalkDirIterator::skip_current_dir for explanation.
-    let mut it = walkdir.into_iter();
+    let mut it = Walk {
+        entries: walkdir.into_iter(),
+        follow: config.follow,
+        depth_first: config.depth_first,
+        held: vec![],
+        next: None,
+    };
     // As WalkDir seems not providing a function to check its stack,
     // using current_dir is a workaround to check leaving directory.
     let mut current_dir: Option<PathBuf> = None;
     while let Some(result) = it.next() {
-        match WalkEntry::from_walkdir(result, config.follow) {
+        match result {
             // With -ignore_readdir_race, an entry that vanished after its
             // parent directory was read is not an error.  Starting points
             // (depth 0) are still reported, as GNU find does.
@@ -504,7 +565,7 @@ fn process_dir(
                 // have already been visited, and skipping now would skip the
                 // rest of its parent instead.
                 if matcher_io.should_skip_current_dir() && !config.depth_first {
-                    it.skip_current_dir();
+                    it.entries.skip_current_dir();
                 }
             }
         }

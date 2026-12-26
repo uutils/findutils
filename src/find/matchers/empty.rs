@@ -29,6 +29,8 @@ impl Matcher for EmptyMatcher {
                 .map(|meta| meta.len() == 0)
                 .map_err(io::Error::from)
         } else if file_info.file_type().is_dir() {
+            // Reading the directory renews its access time, so get the metadata first.
+            let _ = file_info.metadata();
             read_dir(file_info.path()).map(|mut it| it.next().is_none())
         } else {
             Ok(false)
