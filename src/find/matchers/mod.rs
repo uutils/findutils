@@ -56,8 +56,8 @@ use self::size::SizeMatcher;
 #[cfg(unix)]
 use self::stat::{InodeMatcher, LinksMatcher};
 use self::time::{
-    FileAgeRangeMatcher, FileTimeMatcher, FileTimeType, NewerMatcher, NewerOptionMatcher,
-    NewerOptionType, NewerTimeMatcher, UsedMatcher,
+    FileAgeRangeMatcher, FileTimeMatcher, FileTimeType, NewerOptionMatcher, NewerOptionType,
+    NewerTimeMatcher, UsedMatcher,
 };
 use self::type_matcher::{TypeMatcher, XtypeMatcher};
 use self::user::{NoUserMatcher, UserMatcher};
@@ -1069,7 +1069,8 @@ fn build_matcher_tree(
                 }
                 i += 1;
                 let path = args[i];
-                Some(name_file(path, NewerMatcher::new(path, config.follow))?.into_box())
+                let matcher = NewerOptionMatcher::new("m", "m", path, config.follow);
+                Some(name_file(path, matcher)?.into_box())
             }
             Predicate::Time(file_time_type) => {
                 if i >= args.len() - 1 {
@@ -1516,8 +1517,22 @@ fn build_matcher_tree(
                     Some(NewerTimeMatcher::new(newer_time_type, comparable_time).into_box())
                 } else {
                     let file_path = args[i + 1];
+                    // Look up the reference first, so a missing file is
+                    // reported the same way on every platform.
+                    #[cfg(not(unix))]
+                    if y_option == "c" {
+                        name_file(
+                            file_path,
+                            config.follow.root_metadata(file_path).map_err(From::from),
+                        )?;
+                        return Err(From::from(format!(
+                            "{}: change times are not available on this platform",
+                            args[i]
+                        )));
+                    }
                     i += 1;
-                    let matcher = NewerOptionMatcher::new(&x_option, &y_option, file_path);
+                    let matcher =
+                        NewerOptionMatcher::new(&x_option, &y_option, file_path, config.follow);
                     Some(name_file(file_path, matcher)?.into_box())
                 }
             }
@@ -2585,6 +2600,19 @@ mod tests {
         match build_top_level_matcher(&["-neweraBcmty"], &mut config) {
             Ok(_) => panic!("invalid -newerXY suffix must be rejected"),
             Err(err) => assert_eq!(err.to_string(), "unknown predicate `-neweraBcmty'"),
+        }
+    }
+
+    #[test]
+    #[cfg(not(unix))]
+    fn build_top_level_matcher_rejects_newer_change_time_not_unix() {
+        let mut config = Config::default();
+        match build_top_level_matcher(&["-newermc", "test_data/simple"], &mut config) {
+            Ok(_) => panic!("-newermc needs a change time, which non-unix systems don't have"),
+            Err(err) => assert_eq!(
+                err.to_string(),
+                "-newermc: change times are not available on this platform"
+            ),
         }
     }
 
