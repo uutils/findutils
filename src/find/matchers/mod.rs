@@ -376,7 +376,7 @@ pub fn build_top_level_matcher(
 
 /// Helper function for `build_matcher_tree`.
 fn are_more_expressions(args: &[&str], index: usize) -> bool {
-    (index < args.len() - 1) && args[index + 1] != ")"
+    (index < args.len() - 1) && !matches!(args[index + 1], ")" | "-)")
 }
 
 fn convert_arg_to_number(
@@ -698,6 +698,10 @@ const PREDICATES: &[(&str, Predicate)] = &[
     (",", Predicate::Comma),
     ("(", Predicate::OpenParen),
     (")", Predicate::CloseParen),
+    ("-(", Predicate::OpenParen),
+    ("-)", Predicate::CloseParen),
+    ("-!", Predicate::Not),
+    ("-,", Predicate::Comma),
     ("-follow", Predicate::Follow),
     ("-daystart", Predicate::DayStart),
     ("-noleaf", Predicate::NoLeaf),
@@ -765,7 +769,7 @@ fn missing_argument_error(args: &[&str], index: usize) -> ParseError {
 /// either because the expression ends there or because a ')' closes it.
 fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
     let operator = args[index];
-    if args.get(index + 1) == Some(&")") {
+    if matches!(args.get(index + 1), Some(&(")" | "-)"))) {
         ParseError::new(format!(
             "expected an expression between '{operator}' and ')'"
         ))
@@ -871,6 +875,11 @@ fn build_matcher_tree(
     while i < args.len() {
         let predicate = lookup_predicate(args[i]);
         let argument = args[i];
+        if matches!(argument, "-(" | "-)" | "-!" | "-,") {
+            eprintln!(
+                "find: warning: operator '{argument}' (with leading dash '-') will no longer be accepted in future findutils releases!"
+            );
+        }
         warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;
         if !matches!(predicate, Predicate::Files0From) {
@@ -1370,7 +1379,7 @@ fn build_matcher_tree(
                 };
 
                 let bracket = args[i - 1];
-                if bracket == "(" {
+                if matches!(bracket, "(" | "-(") {
                     return Err(ParseError::new(
                         "invalid expression; empty parentheses are not allowed.",
                     )
