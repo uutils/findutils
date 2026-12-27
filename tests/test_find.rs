@@ -3937,3 +3937,50 @@ fn find_debug_option() {
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
 }
+
+/// A link to a file in a directory that cannot be searched, so that following
+/// the link fails with `EACCES`. `None` if the user can search it anyway.
+#[cfg(unix)]
+fn link_to_unreachable_file() -> Option<(tempfile::TempDir, String)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = Builder::new().prefix("unreachable").tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    let link = dir.path().join("link");
+    fs::create_dir(&locked).unwrap();
+    File::create(locked.join("file")).unwrap();
+    symlink("locked/file", &link).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // The superuser is not stopped by the mode.
+    let unreachable = link.metadata().is_err();
+    let link = link.to_str().unwrap().to_owned();
+    unreachable.then_some((dir, link))
+}
+
+#[test]
+#[cfg(unix)]
+fn find_xtype_reports_unreachable_target() {
+    let Some((_dir, link)) = link_to_unreachable_file() else {
+        return;
+    };
+    for file_type in ["f", "l"] {
+        ucmd()
+            .args(&[&link, "-xtype", file_type])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!("find: '{link}': Permission denied\n"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn find_printf_followed_type_reports_unreachable_target() {
+    let Some((_dir, link)) = link_to_unreachable_file() else {
+        return;
+    };
+    ucmd()
+        .args(&[&link, "-printf", "%y %Y\\n"])
+        .succeeds()
+        .stdout_is("l ?\n")
+        .stderr_is(format!("find: '{link}': Permission denied\n"));
+}

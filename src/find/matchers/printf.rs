@@ -752,7 +752,11 @@ fn format_directive<'entry>(
                     Ok(meta) => format_non_link_file_type(meta.file_type().into()),
                     Err(e) if e.is_not_found() => 'N',
                     Err(e) if e.is_loop() => 'L',
-                    Err(_) => '?',
+                    Err(e) => {
+                        // GNU find reports this without failing.
+                        super::ls::print_stat_failure(&e, file_info);
+                        '?'
+                    }
                 }
             } else {
                 'l'
