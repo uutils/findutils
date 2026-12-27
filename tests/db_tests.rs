@@ -697,3 +697,61 @@ fn test_locate_limit_statistics_reports_every_database() {
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
+
+// a write that fails part way through must leave the previous database alone
+#[cfg(unix)]
+#[test]
+fn test_updatedb_failed_write_keeps_old_database() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    for i in 0..100 {
+        std::fs::write(
+            dir.path().join(format!("{i:03}_file_with_a_long_name")),
+            b"",
+        )
+        .unwrap();
+    }
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("db");
+    std::fs::write(&db, b"old database").unwrap();
+
+    // limit the size of files the child may write, so that the write fails
+    Command::new("sh")
+        .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" "$@""#])
+        .arg(assert_cmd::cargo::cargo_bin("updatedb"))
+        .arg(format!("--localpaths={}", dir.path().display()))
+        .arg(format!("--output={}", db.display()))
+        .assert()
+        .failure();
+
+    assert_eq!(std::fs::read(&db).unwrap(), b"old database");
+    assert_eq!(std::fs::read_dir(db_dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_updatedb_keeps_permissions_and_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let link = dir.path().join("link");
+    std::fs::write(&db, b"old database").unwrap();
+    std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&db, &link).unwrap();
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            "--localpaths=./test_data".to_string(),
+            format!("--output={}", link.display()),
+        ])
+        .assert()
+        .success();
+
+    assert!(link.is_symlink());
+    assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
+    assert_eq!(
+        std::fs::metadata(&db).unwrap().permissions().mode() & 0o7777,
+        0o640
+    );
+}

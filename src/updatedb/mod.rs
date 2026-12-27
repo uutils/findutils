@@ -5,9 +5,9 @@
 use std::{
     cell::RefCell,
     fmt::Display,
-    fs::OpenOptions,
-    io::{stderr, BufRead, BufReader, BufWriter, Write},
-    path::PathBuf,
+    fs::{self, File, OpenOptions},
+    io::{self, stderr, BufRead, BufReader, BufWriter, Write},
+    path::{Path, PathBuf},
     rc::Rc,
     str::FromStr,
     time::SystemTime,
@@ -337,48 +337,90 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
     let deps = CapturedDependencies::new(output.clone());
     find_main(find_args.as_slice(), &deps);
 
-    let output_path = config.output;
-    let file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(&output_path)
-        .map_err(|e| {
-            USimpleError::new(
-                1,
-                format!(
-                    "cannot create '{}': {}",
-                    output_path.display(),
-                    strip_errno(&e)
-                ),
-            )
-        })?;
-    let mut writer = BufWriter::new(file);
+    let output = output.borrow();
+    write_database(&config.output, |writer| {
+        let frcoder = Frcoder::new(output.as_slice(), config.db_format);
+        writer.write_all(&frcoder.generate_header())?;
+        for v in frcoder {
+            writer.write_all(v.as_slice())?;
+        }
+        Ok(())
+    })
+}
 
-    // strip the trailing "(os error N)" so write failures read like the create error above
-    let write_err = |e: std::io::Error| {
+/// Writes the database to a new file next to `path` and renames it over `path`,
+/// so that a failed write keeps the old database and `locate` never reads a
+/// partial one.
+///
+/// Writes in place if `path` is something other than a regular file, such as
+/// `/dev/null`, or if its directory does not allow creating files.
+fn write_database(
+    path: &Path,
+    contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> UResult<()> {
+    // strip the trailing "(os error N)" so write failures read like the create error
+    let error = |action: &str, e: io::Error| {
         USimpleError::new(
             1,
-            format!(
-                "error writing '{}': {}",
-                output_path.display(),
-                strip_errno(&e)
-            ),
+            format!("{action} '{}': {}", path.display(), strip_errno(&e)),
         )
     };
+    // Replace the file a symlink points to, not the symlink itself.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let old = fs::metadata(&target).ok();
 
-    let output = output.borrow();
-    let frcoder = Frcoder::new(output.as_slice(), config.db_format);
-    writer
-        .write_all(&frcoder.generate_header())
-        .map_err(write_err)?;
-    for v in frcoder {
-        writer.write_all(v.as_slice()).map_err(write_err)?;
-    }
+    let replace = match &old {
+        Some(old) => old.is_file(),
+        // A dangling symlink is written through.
+        None => !path.is_symlink(),
+    };
+    let temp = match target.file_name() {
+        Some(name) if replace => {
+            // A database we may not write to is not replaced either.
+            if old.is_some() {
+                OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .map_err(|e| error("cannot create", e))?;
+            }
+            let mut name = name.to_os_string();
+            name.push(format!(".{}.tmp", std::process::id()));
+            Some(target.with_file_name(name))
+        }
+        _ => None,
+    };
+    let temp = match temp {
+        Some(temp) => match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => Some((temp, file)),
+            Err(e) if old.is_some() && e.kind() == io::ErrorKind::PermissionDenied => None,
+            Err(e) => return Err(error("cannot create", e)),
+        },
+        None => None,
+    };
 
-    writer.flush().map_err(write_err)?;
+    let Some((temp, file)) = temp else {
+        let file = File::create(path).map_err(|e| error("cannot create", e))?;
+        return write_and_flush(file, contents).map_err(|e| error("error writing", e));
+    };
 
-    Ok(())
+    let result = old
+        .map_or(Ok(()), |old| file.set_permissions(old.permissions()))
+        .and_then(|()| write_and_flush(file, contents))
+        .and_then(|()| fs::rename(&temp, &target));
+    result.map_err(|e| {
+        // The write error is the one worth reporting.
+        let _ = fs::remove_file(&temp);
+        error("error writing", e)
+    })
+}
+
+fn write_and_flush(
+    file: File,
+    contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut writer = BufWriter::new(file);
+    contents(&mut writer)?;
+    writer.flush()
 }
 
 pub fn updatedb_main(args: &[&str]) -> i32 {
