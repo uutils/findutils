@@ -828,9 +828,20 @@ fn is_unterminated_quote(e: &io::Error) -> bool {
         .is_some_and(<dyn Error + Send + Sync>::is::<UnterminatedQuote>)
 }
 
+/// Cuts `arg` at its first NUL, since a command line cannot hold one. Returns
+/// whether there was one.
+fn cut_at_nul(arg: &mut Vec<u8>) -> bool {
+    let nul = arg.iter().position(|&byte| byte == b'\0');
+    if let Some(nul) = nul {
+        arg.truncate(nul);
+    }
+    nul.is_some()
+}
+
 struct WhitespaceDelimitedArgumentReader<R: Read> {
     rd: NonFatalPipeReader<R>,
     pending: Vec<u8>,
+    warned_about_nul: bool,
     // -I: each line is one argument, blanks inside it included.
     whole_lines: bool,
 }
@@ -843,6 +854,7 @@ where
         Self {
             rd: NonFatalPipeReader::new(rd),
             pending: vec![],
+            warned_about_nul: false,
             whole_lines: false,
         }
     }
@@ -952,6 +964,14 @@ where
             self.pending = pending.split_off(i + 1);
         }
 
+        if cut_at_nul(&mut result) && !self.warned_about_nul {
+            self.warned_about_nul = true;
+            eprintln!(
+                "xargs: WARNING: a NUL character occurred in the input.  It cannot be passed \
+                through in the argument list.  Did you mean to use the --null option?"
+            );
+        }
+
         Ok(Some(Argument {
             arg: String::from_utf8_lossy(&result[..]).into_owned().into(),
             kind: if terminated_by_newline {
@@ -989,20 +1009,18 @@ where
             let mut buf = vec![];
             let bytes_read = self.rd.read_until(self.delimiter, &mut buf)?;
             if bytes_read > 0 {
-                let need_to_trim_delimiter = buf[buf.len() - 1] == self.delimiter;
-                let bytes = if need_to_trim_delimiter {
+                if buf.ends_with(&[self.delimiter]) {
                     if buf.len() == 1 {
                         // This was *only* a delimiter, so we didn't actually
                         // read anything interesting. Try again.
                         continue;
                     }
-
-                    &buf[..buf.len() - 1]
-                } else {
-                    &buf[..]
-                };
+                    buf.pop();
+                }
+                // GNU xargs only warns about it when splitting at blanks.
+                cut_at_nul(&mut buf);
                 break Some(Argument {
-                    arg: String::from_utf8_lossy(bytes).into_owned().into(),
+                    arg: String::from_utf8_lossy(&buf).into_owned().into(),
                     kind: ArgumentKind::HardTerminated,
                 });
             }
