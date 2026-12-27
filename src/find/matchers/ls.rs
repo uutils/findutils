@@ -59,9 +59,8 @@ pub(super) fn print_stat_failure(e: &WalkError, file_info: &WalkEntry) {
 
 /// Print the diagnostic for an entry whose stat failed and record the failure
 /// in the exit status; the walk carries on with the next entry, the way GNU
-/// find does. With
-/// `-ignore_readdir_race`, a vanished non-root entry is skipped silently,
-/// the way the delete matcher treats one.
+/// find does. With `-ignore_readdir_race`, a vanished non-root entry is skipped
+/// silently, the way the delete matcher treats one.
 pub(super) fn report_stat_failure(
     e: &WalkError,
     file_info: &WalkEntry,

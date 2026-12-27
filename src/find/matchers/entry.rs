@@ -123,6 +123,15 @@ impl WalkError {
             }
         }
 
+        // What Windows returns for a path that goes through a regular file.
+        #[cfg(windows)]
+        {
+            const ERROR_INVALID_NAME: i32 = 123;
+            if self.raw == Some(ERROR_INVALID_NAME) {
+                return true;
+            }
+        }
+
         false
     }
 

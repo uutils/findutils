@@ -1461,10 +1461,6 @@ fn find_printf() {
                 #[cfg(unix)]
                 "link-loop link-loop l L\n",
                 "link-missing missing l N\n",
-                // We can't detect ENOTDIR on non-unix platforms yet.
-                #[cfg(not(unix))]
-                "link-notdir abbbc/x l ?\n",
-                #[cfg(unix)]
                 "link-notdir abbbc/x l N\n",
             ]
             .join(""),
@@ -3965,7 +3961,7 @@ fn find_xtype_reports_unreachable_target() {
     };
     for file_type in ["f", "l"] {
         ucmd()
-            .args(&[&link, "-xtype", file_type])
+            .args(&[link.as_str(), "-xtype", file_type])
             .fails_with_code(1)
             .no_stdout()
             .stderr_is(format!("find: '{link}': Permission denied\n"));
@@ -3979,7 +3975,7 @@ fn find_printf_followed_type_reports_unreachable_target() {
         return;
     };
     ucmd()
-        .args(&[&link, "-printf", "%y %Y\\n"])
+        .args(&[link.as_str(), "-printf", "%y %Y\\n"])
         .succeeds()
         .stdout_is("l ?\n")
         .stderr_is(format!("find: '{link}': Permission denied\n"));
