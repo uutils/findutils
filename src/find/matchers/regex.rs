@@ -6,7 +6,8 @@
 
 use std::{error::Error, fmt, str::FromStr};
 
-use onig::{Regex, RegexOptions, Syntax};
+use onig::{EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax};
+use uucore::i18n::{get_ctype_encoding, UEncoding};
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -77,6 +78,7 @@ impl FromStr for RegexType {
 
 pub struct RegexMatcher {
     regex: Regex,
+    encoding: UEncoding,
 }
 
 impl RegexMatcher {
@@ -92,23 +94,41 @@ impl RegexMatcher {
             RegexType::PosixExtended => Syntax::posix_extended(),
         };
 
-        let regex = Regex::with_options(
-            pattern,
-            if ignore_case {
-                RegexOptions::REGEX_OPTION_IGNORECASE
-            } else {
-                RegexOptions::REGEX_OPTION_NONE
-            },
-            syntax,
-        )?;
-        Ok(Self { regex })
+        let options = if ignore_case {
+            RegexOptions::REGEX_OPTION_IGNORECASE
+        } else {
+            RegexOptions::REGEX_OPTION_NONE
+        };
+
+        let encoding = get_ctype_encoding();
+        let regex = match encoding {
+            UEncoding::Utf8 => Regex::with_options(pattern, options, syntax),
+            // Every byte is a character in the C locale.
+            UEncoding::Ascii => Regex::with_options_and_encoding(
+                EncodedBytes::ascii(pattern.as_bytes()),
+                options,
+                syntax,
+            ),
+        }?;
+        Ok(Self { regex, encoding })
     }
 }
 
 impl Matcher for RegexMatcher {
     fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        self.regex
-            .is_match(file_info.path().to_string_lossy().as_ref())
+        let path = file_info.path();
+        match self.encoding {
+            UEncoding::Utf8 => self.regex.is_match(path.to_string_lossy().as_ref()),
+            UEncoding::Ascii => {
+                let bytes = uucore::os_str_as_bytes_lossy(path.as_os_str());
+                self.regex.match_with_encoding(
+                    EncodedBytes::ascii(&bytes),
+                    0,
+                    SearchOptions::SEARCH_OPTION_WHOLE_STRING,
+                    None,
+                ) == Some(bytes.len())
+            }
+        }
     }
 }
 
