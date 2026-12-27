@@ -939,14 +939,11 @@ where
         if bytes_read == 0 {
             return Ok(None);
         }
-        let need_to_trim_delimiter = buf[buf.len() - 1] == self.delimiter;
-        let bytes = if need_to_trim_delimiter {
-            &buf[..buf.len() - 1]
-        } else {
-            &buf[..]
-        };
+        if buf.last() == Some(&self.delimiter) {
+            buf.pop();
+        }
         Ok(Some(Argument {
-            arg: String::from_utf8_lossy(bytes).into_owned().into(),
+            arg: String::from_utf8_lossy(&buf).into_owned().into(),
             kind: ArgumentKind::HardTerminated,
         }))
     }
