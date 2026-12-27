@@ -1290,14 +1290,25 @@ fn regex_type_parentheses(
 // APFS rejects non-UTF-8 filenames.
 #[cfg(all(unix, not(target_vendor = "apple")))]
 #[rstest::rstest]
-#[case::c_two_bytes("C", "./..", b"./\xc3\xa9\n./\xe2\x84\n")]
-#[case::c_one_byte("C", "./.", b"./\xff\n")]
-#[case::c_negated_bracket("C", "./[^a][^a]", b"./\xc3\xa9\n./\xe2\x84\n")]
-#[case::c_literal("C", "./é", b"./\xc3\xa9\n")]
-#[case::utf8_one_character("C.UTF-8", "./[é]", b"./\xc3\xa9\n")]
+#[case::c_two_bytes(&[("LC_ALL", "C")], "./..", b"./\xc3\xa9\n./\xe2\x84\n")]
+#[case::c_one_byte(&[("LC_ALL", "C")], "./.", b"./\xff\n")]
+#[case::c_negated_bracket(&[("LC_ALL", "C")], "./[^a][^a]", b"./\xc3\xa9\n./\xe2\x84\n")]
+#[case::c_literal(&[("LC_ALL", "C")], "./é", b"./\xc3\xa9\n")]
+#[case::utf8_one_character(&[("LC_ALL", "C.UTF-8")], "./[é]", b"./\xc3\xa9\n")]
+// An empty LC_ALL counts as unset, and LC_CTYPE comes before LANG.
+#[case::lc_ctype_c(
+    &[("LC_ALL", ""), ("LC_CTYPE", "C"), ("LANG", "C.UTF-8")],
+    "./..",
+    b"./\xc3\xa9\n./\xe2\x84\n"
+)]
+#[case::lc_ctype_utf8(
+    &[("LC_ALL", ""), ("LC_CTYPE", "C.UTF-8"), ("LANG", "C")],
+    "./[é]",
+    b"./\xc3\xa9\n"
+)]
 fn regex_uses_locale_encoding(
     #[values("-regex", "-iregex")] predicate: &str,
-    #[case] locale: &str,
+    #[case] env: &[(&str, &str)],
     #[case] pattern: &str,
     #[case] expected: &[u8],
 ) {
@@ -1311,7 +1322,7 @@ fn regex_uses_locale_encoding(
 
     ucmd()
         .current_dir(temp_dir.path())
-        .env("LC_ALL", locale)
+        .envs(env.iter().copied())
         .args(&[".", "-sorted", predicate, pattern])
         .succeeds()
         .no_stderr()
