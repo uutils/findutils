@@ -3035,6 +3035,23 @@ fn find_newer_reference_symlink_obeys_follow_mode() {
         .succeeds()
         .no_stderr()
         .no_stdout();
+
+    // The target is gone, so every mode uses the link itself.
+    fs::remove_file(&reference).unwrap();
+    for (time, expected) in [(link_time, ""), (reference_time, printed.as_str())] {
+        filetime::set_symlink_file_times(&link, time, time).unwrap();
+        for mode in ["-P", "-H", "-L"] {
+            ucmd()
+                .arg(mode)
+                .arg(&candidate)
+                .arg("-newermm")
+                .arg(&link)
+                .arg("-print")
+                .succeeds()
+                .no_stderr()
+                .stdout_only(expected);
+        }
+    }
 }
 
 #[test]

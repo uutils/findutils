@@ -830,11 +830,8 @@ mod tests {
         let candidate = temp_dir.path().join("candidate");
         File::create(&reference).unwrap();
         File::create(&candidate).unwrap();
-        // set_file_times cannot set change or birth times. Change time stays
-        // at the current time, which is later than all of these. Birth time
-        // usually does too, but macOS moves it back when mtime is set earlier
-        // than it, so the reference's birth time is base + 300 or the current
-        // time. Either way it is later than the candidate's mtime.
+        // Change and birth times cannot be set here: both stay at the current time,
+        // except on macOS, where setting an older mtime moves the birth time back to it.
         let base = 946_684_800;
         filetime::set_file_times(
             &reference,
