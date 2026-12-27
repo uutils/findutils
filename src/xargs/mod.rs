@@ -44,6 +44,7 @@ mod options {
     pub const EOF: &str = "eof";
     pub const EOF_E: &str = "eof-E";
     pub const EXIT: &str = "exit";
+    pub const INTERACTIVE: &str = "interactive";
     pub const MAX_ARGS: &str = "max-args";
     pub const MAX_CHARS: &str = "max-chars";
     pub const MAX_LINES: &str = "max-lines";
@@ -56,7 +57,7 @@ mod options {
     pub const VERBOSE: &str = "verbose";
 }
 
-/// Renders a command line the way -t prints it: words separated by spaces,
+/// Renders a command line the way -t and -p print it: words separated by spaces,
 /// each quoted only where a shell would need it.
 fn format_command_line(command: &std::process::Command) -> String {
     std::iter::once(command.get_program())
@@ -70,6 +71,7 @@ struct Options {
     arg_file: Option<String>,
     delimiter: Option<u8>,
     exit_if_pass_char_limit: bool,
+    interactive: bool,
     max_args: Option<usize>,
     max_chars: Option<usize>,
     max_lines: Option<usize>,
@@ -434,6 +436,7 @@ enum ExecAction {
 struct CommandBuilderOptions {
     action: ExecAction,
     limiters: LimiterCollection,
+    interactive: bool,
     verbose: bool,
     close_stdin: bool,
     replace: Option<String>,
@@ -462,6 +465,7 @@ impl CommandBuilderOptions {
         Ok(Self {
             action,
             limiters,
+            interactive: false,
             verbose: false,
             close_stdin: false,
             replace,
@@ -632,6 +636,22 @@ impl RunningCommands {
     }
 }
 
+/// Where -p reads the answers from, as stdin supplies the arguments.
+const TERMINAL: &str = "/dev/tty";
+
+/// Shows `prompt` on stderr and reads a line from the terminal. An answer that
+/// starts with `y` or `Y` means yes, as in GNU xargs.
+fn ask(prompt: &str) -> Result<bool, XargsError> {
+    let terminal = fs::File::open(TERMINAL)
+        .map_err(|e| format!("failed to open {TERMINAL} for reading: {}", strip_errno(&e)))?;
+    eprint!("{prompt}");
+    let mut answer = vec![];
+    if BufReader::new(terminal).read_until(b'\n', &mut answer)? == 0 {
+        return Err(format!("failed to read from {TERMINAL}: unexpected end of file").into());
+    }
+    Ok(matches!(answer.first(), Some(b'y' | b'Y')))
+}
+
 struct CommandBuilder<'options> {
     options: &'options CommandBuilderOptions,
     command: Option<ExecCommand>,
@@ -687,6 +707,20 @@ impl CommandBuilder<'_> {
         self.limiters.is_complete()
     }
 
+    /// Whether to run the command: with -p, the user decides.
+    fn confirm(&mut self) -> Result<bool, XargsError> {
+        if !self.options.interactive {
+            return Ok(true);
+        }
+        let command = match self.command.take() {
+            Some(command) => command,
+            None => self.options.command_for(self.replacement.as_deref())?,
+        };
+        let prompt = format!("{}?...", format_command_line(&command));
+        self.command = Some(command);
+        ask(&prompt)
+    }
+
     fn execute(self, running: &RunningCommands) -> Result<CommandResult, XargsError> {
         let mut command = match self.command {
             Some(command) => command,
@@ -696,7 +730,8 @@ impl CommandBuilder<'_> {
             command.stdin(Stdio::null());
         }
 
-        if self.options.verbose {
+        // -p has already shown the command.
+        if self.options.verbose && !self.options.interactive {
             eprintln!("{}", format_command_line(&command));
         }
 
@@ -1287,7 +1322,10 @@ fn process_input(
     let running = RunningCommands::default();
     let mut result = CommandResult::Success;
     for batch in batches {
-        result.combine(batch?.execute(&running)?);
+        let mut builder = batch?;
+        if builder.confirm()? {
+            result.combine(builder.execute(&running)?);
+        }
     }
     Ok(result)
 }
@@ -1372,8 +1410,12 @@ fn process_input_parallel(
             let Some(batch) = batches.next() else {
                 break;
             };
-            let builder = match batch {
-                Ok(builder) => builder,
+            // Ask here rather than in the workers, so that there is only one
+            // question at a time.
+            let confirmed = batch.and_then(|mut builder| Ok((builder.confirm()?, builder)));
+            let builder = match confirmed {
+                Ok((true, builder)) => builder,
+                Ok((false, _)) => continue,
                 Err(e) => {
                     result = combine_results(result, Err(e));
                     break;
@@ -1577,6 +1619,7 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
         arg_file: options.arg_file,
         delimiter,
         exit_if_pass_char_limit: options.exit_if_pass_char_limit,
+        interactive: options.interactive,
         max_args,
         max_chars: options.max_chars,
         max_lines,
@@ -1712,6 +1755,13 @@ fn xargs_command() -> clap::Command {
                     "Terminate if a constructed command line would exceed the size \
                     limit (see -s) rather than reducing the argument count",
                 )
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new(options::INTERACTIVE)
+                .short('p')
+                .long(options::INTERACTIVE)
+                .help("Ask on the terminal before running each command")
                 .action(ArgAction::SetTrue),
         )
         .arg(
@@ -1876,6 +1926,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
             .map(std::borrow::ToOwned::to_owned),
         delimiter: matches.get_one::<u8>(options::DELIMITER).copied(),
         exit_if_pass_char_limit: matches.get_flag(options::EXIT),
+        interactive: matches.get_flag(options::INTERACTIVE),
         max_args: matches
             .get_many::<usize>(options::MAX_ARGS)
             .and_then(|mut values| values.next_back())
@@ -1922,6 +1973,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
             |_| "Base command and environment are too large to fit into one command execution",
         )?;
 
+    builder_options.interactive = options.interactive;
     builder_options.verbose = options.verbose;
     builder_options.close_stdin = options.arg_file.is_none();
 

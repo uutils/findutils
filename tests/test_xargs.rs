@@ -1509,3 +1509,104 @@ fn xargs_without_max_procs_is_killed_by_sigusr() {
         assert_eq!(status.signal(), Some(signal as i32));
     }
 }
+
+/// Runs xargs in a session of its own. Its terminal, if any, has `typed`
+/// waiting to be read.
+#[cfg(target_os = "linux")]
+fn run_in_new_session(args: &[&str], input: &str, typed: Option<&str>) -> std::process::Output {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let terminal = typed.map(|typed| {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        nix::unistd::write(&pty.master, typed.as_bytes()).unwrap();
+        pty
+    });
+    let terminal_fd = terminal.as_ref().map(|pty| pty.slave.as_raw_fd());
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xargs"));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: setsid() and ioctl() are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            nix::unistd::setsid()?;
+            if let Some(fd) = terminal_fd {
+                nix::errno::Errno::result(uucore::libc::ioctl(fd, uucore::libc::TIOCSCTTY, 0))?;
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_interactive() {
+    for (args, typed, stdout, stderr) in [
+        // Only an answer that starts with y or Y runs the command.
+        (
+            &["-p", "-n1"][..],
+            "y\nn\nYes\n\n y\n",
+            "a\nc\n",
+            "echo a?...echo b?...echo c?...echo d?...echo e?...",
+        ),
+        (
+            &["--interactive"],
+            "y\n",
+            "a b c d e\n",
+            "echo a b c d e?...",
+        ),
+        // The command is not shown again for -t.
+        (&["-p", "-t"], "y\n", "a b c d e\n", "echo a b c d e?..."),
+        // The questions come one at a time and in order with -P as well.
+        (
+            &["-p", "-P2", "-n3"],
+            "n\ny\n",
+            "d e\n",
+            "echo a b c?...echo d e?...",
+        ),
+        (
+            &["-p", "-I{}", "echo", "<{}>"],
+            "y\n",
+            "<a b c d e>\n",
+            "echo '<a b c d e>'?...",
+        ),
+    ] {
+        let output = run_in_new_session(args, "a b c d e\n", Some(typed));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), stderr, "{args:?}");
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_interactive_without_an_answer() {
+    // Ctrl-D instead of an answer.
+    let output = run_in_new_session(&["-p"], "a\n", Some("\x04"));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "echo a?...Error: failed to read from /dev/tty: unexpected end of file\n"
+    );
+    assert_eq!(output.status.code(), Some(1));
+
+    let output = run_in_new_session(&["-p"], "a\n", None);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .starts_with("Error: failed to open /dev/tty for reading: "));
+    assert_eq!(output.status.code(), Some(1));
+}
