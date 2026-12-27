@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::error::Error;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{stderr, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -733,7 +733,7 @@ fn format_directive<'entry>(
         FormatDirective::SymlinkTarget => {
             // Followed links have their target's type; dangling links remain symlinks.
             if file_info.file_type().is_symlink() {
-                let target = fs::read_link(file_info.path())?;
+                let target = file_info.read_link()?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::ffi::OsStringExt;
@@ -748,7 +748,7 @@ fn format_directive<'entry>(
 
         FormatDirective::Type { follow_links } => if file_info.file_type().is_symlink() {
             if *follow_links {
-                match file_info.path().metadata().map_err(WalkError::from) {
+                match super::entry::stat(file_info.path(), true).map_err(WalkError::from) {
                     Ok(meta) => format_non_link_file_type(meta.file_type().into()),
                     Err(e) if e.is_not_found() => 'N',
                     Err(e) if e.is_loop() => 'L',

@@ -1531,6 +1531,7 @@ fn access_time_of_directories_is_from_before_reading_them() {
     ] {
         for expression in [
             &["-depth", "-atime", "-30"][..],
+            &["-depth", "-sorted", "-atime", "-30"],
             #[cfg(unix)]
             &["-depth", "-used", "-20"],
             // -empty reads the directory before -atime is reached
@@ -4227,4 +4228,263 @@ fn find_debug_option() {
         .no_stderr()
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
+}
+
+/// Creates `depth` nested directories named `name`, each with an empty file,
+/// a link to it and a dangling one, and returns the last one. The path may get longer than
+/// what the system calls take.
+#[cfg(unix)]
+fn create_nested_dirs(root: &Path, name: &str, depth: usize) -> walkdir::cursor::Dir {
+    let mut dir = walkdir::cursor::Dir::open(root).unwrap();
+    for _ in 0..depth {
+        dir.create_dir(name).unwrap();
+        dir = dir.open_dir(name).unwrap();
+        rustix::fs::symlinkat("leaf", &dir, "link").unwrap();
+        rustix::fs::symlinkat("nowhere", &dir, "dangling").unwrap();
+        let mut options = walkdir::OpenOptions::new();
+        dir.open_file_with("leaf", options.write(true).create(true))
+            .unwrap();
+    }
+    dir
+}
+
+#[rstest::rstest]
+#[case::name(&["-name", "leaf"], 20)]
+#[case::metadata(&["-links", "1", "-type", "f"], 20)]
+#[case::empty(&["-type", "f", "-empty"], 20)]
+#[case::not_empty_dir(&["-type", "d", "!", "-empty"], 21)]
+#[case::link_target(&["-lname", "leaf"], 20)]
+#[case::xtype(&["-type", "l", "-xtype", "f"], 20)]
+#[case::readable(&["-type", "f", "-readable"], 20)]
+#[case::writable(&["-type", "f", "-writable"], 20)]
+#[case::executable(&["-type", "d", "-executable"], 21)]
+#[case::ls(&["-lname", "leaf", "-ls"], 20)]
+#[case::printf_link_target(&["-type", "l", "-printf", "%l\\n"], 40)]
+#[case::depth(&["-depth", "-type", "d"], 21)]
+#[case::dangling_links(&["-follow", "-lname", "nowhere"], 20)]
+#[cfg(unix)]
+fn paths_longer_than_path_max(#[case] args: &[&str], #[case] expected: usize) {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"n".repeat(230), 20);
+
+    let result = ucmd().arg(temp_dir.path()).args(args).succeeds();
+    result.no_stderr();
+    assert_eq!(result.stdout_str().lines().count(), expected);
+}
+
+#[test]
+#[cfg(unix)]
+fn paths_longer_than_path_max_target_type() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"t".repeat(230), 20);
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-name", "link", "-printf", "%Y\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_is("f\n".repeat(20));
+}
+
+#[test]
+#[cfg(unix)]
+fn paths_longer_than_path_max_samefile() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    let last = create_nested_dirs(temp_dir.path(), &"s".repeat(230), 20);
+    let reference = temp_dir.path().join("reference");
+    fs::write(&reference, "").unwrap();
+    rustix::fs::linkat(
+        rustix::fs::CWD,
+        &reference,
+        &last,
+        "same",
+        rustix::fs::AtFlags::empty(),
+    )
+    .unwrap();
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-samefile", reference.to_str().unwrap(), "-printf", "%f\n"])
+        .succeeds()
+        .stdout_contains("same\n")
+        .stdout_contains("reference\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn delete_paths_longer_than_path_max() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"d".repeat(230), 20);
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mindepth", "1", "-delete"])
+        .succeeds()
+        .no_output();
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+/// More levels than files that can be open at once, first with a path that
+/// remains short enough.
+#[rstest::rstest]
+#[case::short_path("e")]
+#[case::long_path("eleven_char")]
+#[cfg(unix)]
+fn more_levels_than_open_files(#[case] name: &str) {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), name, 400);
+
+    let find = env!("CARGO_BIN_EXE_find");
+    let result = TestScenario::new("find")
+        .cmd("sh")
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -name leaf -size 0"#, find])
+        .arg(temp_dir.path())
+        .succeeds();
+    result.no_stderr();
+    assert_eq!(result.stdout_str().lines().count(), 400);
+
+    TestScenario::new("find")
+        .cmd("sh")
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -mindepth 1 -delete"#, find])
+        .arg(temp_dir.path())
+        .succeeds()
+        .no_output();
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+#[rstest::rstest]
+#[case::parent_first(&[], "d d/a d/b d/b/x d/b/y d/c d/z")]
+#[case::parent_last(&["-depth"], "d/a d/b/x d/b/y d/b d/c d/z d")]
+#[case::quit(&["-name", "a", "-print", "-quit"], "d/a")]
+#[cfg(unix)]
+fn sorted_dangling_links(#[case] args: &[&str], #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("sorted").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("d/b")).unwrap();
+    File::create(temp_dir.path().join("d/c")).unwrap();
+    File::create(temp_dir.path().join("d/b/y")).unwrap();
+    for link in ["d/a", "d/b/x", "d/z"] {
+        symlink("missing", temp_dir.path().join(link)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "d", "-sorted"])
+        .args(args)
+        .succeeds()
+        .no_stderr()
+        .stdout_is(format!("{}\n", expected.replace(' ', "\n")));
+}
+
+/// The errors do not change where the dangling links come: the one for a loop
+/// is in order, the one for a link to itself is before the sorted entries.
+#[test]
+#[cfg(unix)]
+fn sorted_dangling_links_with_errors() {
+    let temp_dir = Builder::new().prefix("sorted").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("d/b")).unwrap();
+    symlink("missing", temp_dir.path().join("d/b/x")).unwrap();
+    symlink(".", temp_dir.path().join("d/loop")).unwrap();
+    File::create(temp_dir.path().join("d/a")).unwrap();
+    symlink("self", temp_dir.path().join("d/self")).unwrap();
+    symlink("missing", temp_dir.path().join("d/bb")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "d", "-sorted", "-depth"])
+        .fails()
+        .stderr_contains("d/loop")
+        .stdout_is("d/a\nd/b/x\nd/b\nd/bb\nd\n");
+}
+
+/// The starting point is shown as given for every entry, and in the errors.
+#[rstest::rstest]
+#[case::slashes("top//", "top//one top//one/.two top//.three top//")]
+#[case::dot("top/.", "top/./one top/./one/.two top/./.three top/.")]
+#[cfg(unix)]
+fn starting_point_keeps_its_spelling(#[case] start: &str, #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("spelling").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("top/one")).unwrap();
+    for file in ["top/one/.two", "top/.three"] {
+        File::create(temp_dir.path().join(file)).unwrap();
+    }
+
+    let result = ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[start, "-depth"])
+        .succeeds();
+    let mut found: Vec<_> = result.stdout_str().lines().collect();
+    let mut expected: Vec<_> = expected.split(' ').collect();
+    found.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn starting_point_named_dot_dot() {
+    ucmd()
+        .args(&["test_data/simple/..", "-maxdepth", "0", "-name", ".."])
+        .succeeds()
+        .no_stderr()
+        .stdout_is("test_data/simple/..\n");
+}
+
+/// Only the error tells about a link to a directory that contains it: it must
+/// not reach the actions, such as -delete.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::links_first(&[], "top\ntop/in\n")]
+#[case::contents_first(&["-depth"], "top/in\ntop\n")]
+#[case::sorted(&["-sorted"], "top\ntop/in\n")]
+fn follow_does_not_list_loops(#[case] options: &[&str], #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("find_loops_").tempdir().unwrap();
+    let inner = temp_dir.path().join("top/in");
+    fs::create_dir_all(&inner).unwrap();
+    symlink("..", inner.join("to_top")).unwrap();
+    // Above the starting point.
+    symlink("../..", inner.join("to_above")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "top"])
+        .args(options)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_contains("'top/in/to_top'")
+        .stderr_contains("'top/in/to_above'");
+}
+
+// /proc and / are on different devices.
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::xdev("-xdev")]
+#[case::mount("-mount")]
+fn follow_reports_loops_to_other_devices(#[case] option: &str) {
+    ucmd()
+        .args(&["-L", "/proc/self", "-maxdepth", "1", option])
+        .args(&["-name", "root"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("'/proc/self/root'");
+}
+
+#[cfg(unix)]
+#[test]
+fn error_keeps_the_spelling_of_the_starting_point() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_locked_").tempdir().unwrap();
+    let locked = temp_dir.path().join("top/open/locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Permissions do not stop root.
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["top//", "-name", "nothing"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("'top//open/locked'");
 }

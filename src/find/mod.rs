@@ -8,18 +8,21 @@ pub mod error;
 pub mod matchers;
 
 use error::ParseError;
-use matchers::{Follow, WalkEntry, WalkError};
+use matchers::{entry::dir_id, Follow, WalkEntry, WalkError};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::fs::Metadata;
 use std::io::IsTerminal;
 use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::mem;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 use uucore::error::strip_errno;
-use walkdir::WalkDir;
+use uucore::fs::FileInformation;
+use walkdir::cursor::Cursor;
 
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
@@ -402,36 +405,104 @@ fn device(_metadata: Option<&Metadata>) -> Option<u64> {
     None
 }
 
-/// The walk through a starting point.
-///
-/// `WalkDir::contents_first` returns a directory only after its contents, when
-/// reading it has already renewed its access time and -delete or -exec may have
-/// changed it further. So -depth is done here: a directory is held back, with
-/// the metadata it had before, until its contents are done. With -sorted, walkdir
-/// has already read the directory by then, and the access time is the later one.
-struct Walk {
-    entries: walkdir::IntoIter,
-    follow: Follow,
-    depth_first: bool,
-    /// The directories whose contents are not finished, outermost first.
-    held: Vec<WalkEntry>,
-    /// What comes after them, if some of them are now finished.
-    next: Option<Result<WalkEntry, WalkError>>,
+fn is_on_other_device(entry: &WalkEntry, root_device: Option<u64>) -> bool {
+    root_device.is_some()
+        && device(entry.metadata().ok()).is_some_and(|dev| Some(dev) != root_device)
 }
 
-impl Iterator for Walk {
+/// How many directories to keep open. Beyond that, the ones closest to the
+/// starting point are closed and their remaining entries accessed by path.
+fn max_open_dirs() -> usize {
+    #[cfg(unix)]
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    #[cfg(not(unix))]
+    let limit: Option<u64> = None;
+    // Leave the other half to the output files, -exec and so on.
+    limit.map_or(128, |limit| (limit / 2).clamp(4, 128) as usize)
+}
+
+/// The walk through a starting point.
+///
+/// `CursorBuilder::contents_first` returns a directory only after its contents, when
+/// reading it has already renewed its access time and -delete or -exec may have
+/// changed it further. So -depth is done here: a directory is held back, with
+/// the metadata it had before, until its contents are done.
+struct Walk<'a> {
+    entries: Cursor,
+    root: &'a Path,
+    config: &'a Config,
+    /// The device to stay on, for -xdev and -mount.
+    device: Option<u64>,
+    /// The directories that contain the starting point, for the loops of -L.
+    above_root: Vec<FileInformation>,
+    /// With -L -sorted, the dangling links, which walkdir gives before the
+    /// sorted entries of their directory.
+    dangling: BTreeMap<PathBuf, WalkEntry>,
+    /// The directories whose contents are not finished, outermost first.
+    held: Vec<WalkEntry>,
+    /// What comes after them, last first.
+    next: Vec<Result<WalkEntry, WalkError>>,
+}
+
+impl Walk<'_> {
+    /// The next entry, with directories before their contents.
+    fn read(&mut self) -> Option<Result<WalkEntry, WalkError>> {
+        loop {
+            if let Some(next) = self.next.pop() {
+                return Some(next);
+            }
+            let result = self.entries.next();
+            let result =
+                result.map(|entry| WalkEntry::from_walkdir(entry, self.root, self.config.follow));
+            let is_loop = matches!(&result, Some(Ok(entry)) if entry.is_loop(&self.above_root));
+            match &result {
+                // Not returned: the error for it comes next.
+                _ if is_loop => {}
+                Some(Ok(entry))
+                    if self.config.sorted_output
+                        && self.config.follow == Follow::Always
+                        && entry.depth() > 0
+                        && entry.file_type().is_symlink() =>
+                {
+                    let link = WalkEntry::new(entry.path(), entry.depth(), Follow::Never);
+                    self.dangling.insert(entry.path().into(), link);
+                    continue;
+                }
+                // walkdir would open it, which may fail, to find this out.
+                Some(Ok(entry))
+                    if entry.file_type().is_dir() && is_on_other_device(entry, self.device) =>
+                {
+                    self.entries.skip_current_dir();
+                }
+                _ => {}
+            }
+            if self.dangling.is_empty() && !is_loop {
+                return result;
+            }
+            let later_links = match &result {
+                Some(Ok(entry)) => self.dangling.split_off(entry.path()),
+                // Can come before the sorted entries too.
+                Some(Err(_)) => return result,
+                None => BTreeMap::new(),
+            };
+            let earlier_links = mem::replace(&mut self.dangling, later_links);
+            if !is_loop {
+                self.next.extend(result);
+            }
+            self.next.extend(earlier_links.into_values().rev().map(Ok));
+        }
+    }
+}
+
+impl Iterator for Walk<'_> {
     type Item = Result<WalkEntry, WalkError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut walk = || {
-            let result = self.entries.next()?;
-            Some(WalkEntry::from_walkdir(result, self.follow))
-        };
-        if !self.depth_first {
-            return walk();
+        if !self.config.depth_first {
+            return self.read();
         }
         loop {
-            let Some(result) = self.next.take().or_else(&mut walk) else {
+            let Some(result) = self.read() else {
                 return self.held.pop().map(Ok);
             };
             let finished = self.held.last().is_some_and(|dir| match &result {
@@ -443,7 +514,7 @@ impl Iterator for Walk {
                 }
             });
             if finished {
-                self.next = Some(result);
+                self.next.push(result);
                 return self.held.pop().map(Ok);
             }
             match result {
@@ -465,36 +536,46 @@ fn process_dir(
     matcher: &dyn matchers::Matcher,
     quit: &mut bool,
 ) -> i32 {
-    // min_depth is applied in the loop below: WalkDir clamps it to max_depth,
-    // and does not apply it to broken symlinks, which it returns as errors.
-    let mut walkdir = WalkDir::new(dir)
+    // min_depth is applied in the loop below: Cursor does not apply it to
+    // broken symlinks, which it returns as errors.
+    let mut walkdir = Cursor::builder()
         .max_depth(config.max_depth)
         .same_file_system(config.same_file_system)
         .follow_links(config.follow == Follow::Always)
-        .follow_root_links(config.follow != Follow::Never);
+        .follow_root_links(config.follow != Follow::Never)
+        .max_open(max_open_dirs());
     if config.sorted_output {
-        walkdir = walkdir.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        walkdir = walkdir.sort_by_file_name();
     }
 
     // Looked up here because -mindepth can hide the starting point's own entry.
-    let root_device = if config.skip_mount_points {
+    let root_device = if config.same_file_system {
         device(config.follow.root_metadata(dir).ok().as_ref())
     } else {
         None
     };
 
+    let mut above_root = vec![];
+    if config.follow == Follow::Always {
+        let root = Path::new(dir).canonicalize().unwrap_or_default();
+        above_root.extend(root.ancestors().skip(1).filter_map(dir_id));
+    }
+
     let mut ret = 0;
 
     // Slightly yucky loop handling here :-(. See docs for
-    // WalkDirIterator::skip_current_dir for explanation.
+    // Cursor::skip_current_dir for explanation.
     let mut it = Walk {
-        entries: walkdir.into_iter(),
-        follow: config.follow,
-        depth_first: config.depth_first,
+        entries: walkdir.build(dir),
+        root: dir.as_ref(),
+        config,
+        device: root_device,
+        above_root,
+        dangling: BTreeMap::new(),
         held: vec![],
-        next: None,
+        next: vec![],
     };
-    // As WalkDir seems not providing a function to check its stack,
+    // As Cursor seems not providing a function to check its stack,
     // using current_dir is a workaround to check leaving directory.
     let mut current_dir: Option<PathBuf> = None;
     while let Some(result) = it.next() {
@@ -521,12 +602,9 @@ fn process_dir(
                 .unwrap();
             }
             Ok(entry) if entry.depth() < config.min_depth => {}
-            // Nothing to prune here: same_file_system already keeps WalkDir from
-            // descending, so skip_current_dir would skip the rest of the parent.
-            Ok(entry)
-                if root_device.is_some()
-                    && device(entry.metadata().ok())
-                        .is_some_and(|dev| Some(dev) != root_device) => {}
+            // Nothing to prune here: `Walk::read` already skipped the contents, so
+            // skip_current_dir would skip the rest of the parent.
+            Ok(entry) if config.skip_mount_points && is_on_other_device(&entry, root_device) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 

@@ -7,7 +7,7 @@
 mod access;
 mod delete;
 mod empty;
-mod entry;
+pub(crate) mod entry;
 pub mod exec;
 pub mod fs;
 mod glob;
@@ -133,14 +133,14 @@ impl Follow {
         let path = path.as_ref();
 
         if self.follow_at_depth(depth) {
-            match path.metadata().map_err(WalkError::from) {
+            match entry::stat(path, true).map_err(WalkError::from) {
                 Ok(meta) => return Ok(meta),
                 Err(e) if !e.is_not_found() => return Err(e),
                 _ => {}
             }
         }
 
-        Ok(path.symlink_metadata()?)
+        Ok(entry::stat(path, false)?)
     }
 }
 
