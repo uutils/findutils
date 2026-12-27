@@ -158,7 +158,7 @@ impl Ls {
         let last_modified = Self::format_last_modified(metadata, matcher_io.now());
         let mut path = file_info.path().to_string_lossy().into_owned();
         if file_info.file_type().is_symlink() {
-            if let Ok(target) = std::fs::read_link(file_info.path()) {
+            if let Ok(target) = file_info.read_link() {
                 path.push_str(" -> ");
                 path.push_str(&target.to_string_lossy());
             }

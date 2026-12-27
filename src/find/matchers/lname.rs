@@ -11,7 +11,7 @@ use super::glob::Pattern;
 use super::{Matcher, MatcherIO, WalkEntry};
 
 fn read_link_target(file_info: &WalkEntry) -> Option<PathBuf> {
-    match file_info.path().read_link() {
+    match file_info.read_link() {
         Ok(target) => Some(target),
         Err(err) => {
             // If it's not a symlink, then it's not an error that should be
