@@ -5,7 +5,7 @@
 use std::{
     cell::RefCell,
     fmt::Display,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, stderr, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     rc::Rc,
@@ -350,10 +350,13 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
 
 /// Writes the database to a new file next to `path` and renames it over `path`,
 /// so that a failed write keeps the old database and `locate` never reads a
-/// partial one.
+/// partial one. The new file gets the permissions, owner and group of the old
+/// database. Its ACLs and extended attributes are not copied, and other hard
+/// links to it keep the old contents.
 ///
-/// Writes in place if `path` is something other than a regular file, such as
-/// `/dev/null`, or if its directory does not allow creating files.
+/// Writes in place, without that protection, if `path` is something other than a
+/// regular file, such as `/dev/null`, if its directory does not allow creating
+/// files, or if a new file cannot be given the old owner and group.
 fn write_database(
     path: &Path,
     contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
@@ -369,44 +372,27 @@ fn write_database(
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let old = fs::metadata(&target).ok();
 
-    let replace = match &old {
-        Some(old) => old.is_file(),
-        // A dangling symlink is written through.
-        None => !path.is_symlink(),
-    };
-    let temp = match target.file_name() {
-        Some(name) if replace => {
-            // A database we may not write to is not replaced either.
-            if old.is_some() {
-                OpenOptions::new()
-                    .write(true)
-                    .open(&target)
-                    .map_err(|e| error("cannot create", e))?;
-            }
-            let mut name = name.to_os_string();
-            name.push(format!(".{}.tmp", std::process::id()));
-            Some(target.with_file_name(name))
-        }
-        _ => None,
-    };
-    let temp = match temp {
-        Some(temp) => match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => Some((temp, file)),
-            Err(e) if old.is_some() && e.kind() == io::ErrorKind::PermissionDenied => None,
-            Err(e) => return Err(error("cannot create", e)),
-        },
-        None => None,
-    };
+    // A database we may not write to is not replaced either.
+    if old.as_ref().is_some_and(Metadata::is_file) {
+        OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map_err(|e| error("cannot create", e))?;
+    }
+    let temp = create_temp(path, &target, old.as_ref()).map_err(|e| error("cannot create", e))?;
 
     let Some((temp, file)) = temp else {
         let file = File::create(path).map_err(|e| error("cannot create", e))?;
-        return write_and_flush(file, contents).map_err(|e| error("error writing", e));
+        return write_and_flush(&file, contents).map_err(|e| error("error writing", e));
     };
 
-    let result = old
-        .map_or(Ok(()), |old| file.set_permissions(old.permissions()))
-        .and_then(|()| write_and_flush(file, contents))
-        .and_then(|()| fs::rename(&temp, &target));
+    let result = write_and_flush(&file, contents)
+        // Without this, a crash after the rename could leave an empty database.
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            fs::rename(&temp, &target)
+        });
     result.map_err(|e| {
         // The write error is the one worth reporting.
         let _ = fs::remove_file(&temp);
@@ -414,8 +400,70 @@ fn write_database(
     })
 }
 
+/// Creates the file that is written and then renamed over `target`, or returns
+/// `None` if the database has to be written in place.
+fn create_temp(
+    path: &Path,
+    target: &Path,
+    old: Option<&Metadata>,
+) -> io::Result<Option<(PathBuf, File)>> {
+    let replace = match old {
+        Some(old) => old.is_file(),
+        // A dangling symlink is written through.
+        None => !path.is_symlink(),
+    };
+    let Some(name) = target.file_name().filter(|_| replace) else {
+        return Ok(None);
+    };
+    let mut name = name.to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temp = target.with_file_name(name);
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Keep others out until the file has the old database's permissions.
+    #[cfg(unix)]
+    if old.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let file = match options.open(&temp) {
+        Ok(file) => file,
+        Err(e) if old.is_some() && e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+        Err(e) => return Err(e),
+    };
+
+    if let Some(old) = old {
+        // The owner goes first, as changing it can clear mode bits.
+        if !copy_owner(&file, old) {
+            let _ = fs::remove_file(&temp);
+            return Ok(None);
+        }
+        if let Err(e) = file.set_permissions(old.permissions()) {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+    }
+    Ok(Some((temp, file)))
+}
+
+/// Gives `file` the owner and group of `old`, and returns whether it has them.
+#[cfg(unix)]
+fn copy_owner(file: &File, old: &Metadata) -> bool {
+    use std::os::unix::fs::{fchown, MetadataExt};
+
+    let same = file
+        .metadata()
+        .is_ok_and(|new| (new.uid(), new.gid()) == (old.uid(), old.gid()));
+    same || fchown(file, Some(old.uid()), Some(old.gid())).is_ok()
+}
+
+#[cfg(not(unix))]
+fn copy_owner(_file: &File, _old: &Metadata) -> bool {
+    true
+}
+
 fn write_and_flush(
-    file: File,
+    file: &File,
     contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut writer = BufWriter::new(file);

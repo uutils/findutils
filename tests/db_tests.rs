@@ -715,14 +715,18 @@ fn test_updatedb_failed_write_keeps_old_database() {
     std::fs::write(&db, b"old database").unwrap();
 
     // limit the size of files the child may write, so that the write fails
-    Command::new("sh")
+    let assert = Command::new("sh")
         .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" "$@""#])
         .arg(assert_cmd::cargo::cargo_bin("updatedb"))
         .arg(format!("--localpaths={}", dir.path().display()))
         .arg(format!("--output={}", db.display()))
+        // the limit would also stop coverage builds from writing their profile
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .assert()
         .failure();
 
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(stderr.contains("error writing"), "{stderr}");
     assert_eq!(std::fs::read(&db).unwrap(), b"old database");
     assert_eq!(std::fs::read_dir(db_dir.path()).unwrap().count(), 1);
 }
@@ -739,14 +743,7 @@ fn test_updatedb_keeps_permissions_and_symlink() {
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o640)).unwrap();
     symlink(&db, &link).unwrap();
 
-    Command::cargo_bin("updatedb")
-        .expect("couldn't find updatedb binary")
-        .args([
-            "--localpaths=./test_data".to_string(),
-            format!("--output={}", link.display()),
-        ])
-        .assert()
-        .success();
+    update_database(&link);
 
     assert!(link.is_symlink());
     assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
@@ -754,4 +751,68 @@ fn test_updatedb_keeps_permissions_and_symlink() {
         std::fs::metadata(&db).unwrap().permissions().mode() & 0o7777,
         0o640
     );
+}
+
+#[cfg(unix)]
+fn update_database(db: &std::path::Path) {
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            "--localpaths=./test_data".to_string(),
+            format!("--output={}", db.display()),
+        ])
+        .assert()
+        .success();
+}
+
+// a database such as root:locate 0640 must stay readable by its group
+#[cfg(target_os = "linux")]
+#[test]
+fn test_updatedb_keeps_owner_and_group() {
+    use nix::unistd::{getegid, geteuid, getgroups};
+    use std::os::unix::fs::{chown, MetadataExt};
+
+    // root can give the file away, others can only pick another of their groups
+    let (uid, gid) = if geteuid().is_root() {
+        (1, 1)
+    } else {
+        let groups = getgroups().unwrap();
+        let Some(gid) = groups.into_iter().find(|&gid| gid != getegid()) else {
+            return;
+        };
+        (geteuid().as_raw(), gid.as_raw())
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, b"old database").unwrap();
+    chown(&db, Some(uid), Some(gid)).unwrap();
+    let inode = std::fs::metadata(&db).unwrap().ino();
+
+    update_database(&db);
+
+    let new = std::fs::metadata(&db).unwrap();
+    assert_ne!(new.ino(), inode);
+    assert_eq!((new.uid(), new.gid()), (uid, gid));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_updatedb_writes_in_place_in_read_only_directory() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // root may create files in a read-only directory
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, b"old database").unwrap();
+    let inode = std::fs::metadata(&db).unwrap().ino();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    update_database(&db);
+
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
+    assert_eq!(std::fs::metadata(&db).unwrap().ino(), inode);
 }
