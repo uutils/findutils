@@ -427,6 +427,19 @@ fn multi_set_exit_code_if_command_fails() {
     assert_eq!(matcher_io.exit_code(), 1);
 }
 
+#[test]
+fn single_set_exit_code_if_command_fails() {
+    let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
+    for exec_in_parent_dir in [false, true] {
+        let matcher = SingleExecMatcher::new("1337", &["abc"], exec_in_parent_dir)
+            .expect("Failed to create matcher");
+        let deps = FakeDependencies::new();
+        let mut matcher_io = deps.new_matcher_io();
+        assert!(!matcher.matches(&abbbc, &mut matcher_io));
+        assert_eq!(matcher_io.exit_code(), 1);
+    }
+}
+
 // -ok / -okdir tests
 //
 // These use FakeDependencies, which answers confirm() from a preset queue

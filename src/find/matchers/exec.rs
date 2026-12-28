@@ -165,6 +165,7 @@ impl Matcher for SingleExecMatcher {
             Ok(status) => status.success(),
             Err(e) => {
                 report_run_error(&resolved_executable.to_string_lossy(), &e);
+                matcher_io.set_exit_code(1);
                 false
             }
         }

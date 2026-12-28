@@ -185,6 +185,24 @@ fn find_execdir() {
 }
 
 #[test]
+fn find_exec_missing_command_sets_exit_code() {
+    for action in ["-exec", "-execdir"] {
+        let deps = FakeDependencies::new();
+        let rc = find_main(
+            &[
+                "find",
+                &fix_up_slashes("./test_data/simple/abbbc"),
+                action,
+                "1337",
+                ";",
+            ],
+            &deps,
+        );
+        assert_eq!(rc, 1, "{action} should set exit status 1");
+    }
+}
+
+#[test]
 fn find_exec_multi() {
     let temp_dir = tempfile::Builder::new()
         .prefix("find_exec_multi")
