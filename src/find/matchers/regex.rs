@@ -34,6 +34,7 @@ impl fmt::Display for ParseRegexTypeError {
 pub enum RegexType {
     #[default]
     Emacs,
+    FindutilsDefault,
     Grep,
     PosixBasic,
     PosixMinimalBasic,
@@ -65,27 +66,29 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
     while let Some(ch) = chars.next() {
         if in_bracket {
             out.push(ch);
-            if ch == '[' && matches!(chars.peek(), Some(':' | '.' | '=')) {
-                let Some(delim) = chars.next() else {
-                    break;
-                };
-                out.push(delim);
-                while let Some(inner) = chars.next() {
-                    out.push(inner);
-                    if inner == delim && chars.peek() == Some(&']') {
-                        if let Some(close) = chars.next() {
-                            out.push(close);
+            match (ch, chars.peek().copied()) {
+                ('[', Some(delim @ (':' | '.' | '='))) => {
+                    chars.next();
+                    out.push(delim);
+                    while let Some(inner) = chars.next() {
+                        out.push(inner);
+                        if inner == delim && chars.peek() == Some(&']') {
+                            chars.next();
+                            out.push(']');
+                            break;
                         }
-                        break;
                     }
+                    bracket_start = false;
                 }
-                bracket_start = false;
-            } else if ch == '^' && bracket_start {
-                // Negation right after '[' keeps ']' literal as the next char.
-            } else if ch == ']' && !bracket_start {
-                in_bracket = false;
-            } else {
-                bracket_start = false;
+                ('^', _) if bracket_start => {
+                    // Negation right after '[' keeps ']' literal as the next char.
+                }
+                (']', _) if !bracket_start => {
+                    in_bracket = false;
+                }
+                _ => {
+                    bracket_start = false;
+                }
             }
             continue;
         }
@@ -119,6 +122,7 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
 impl RegexType {
     pub const VALUES: &'static [Self] = &[
         Self::Emacs,
+        Self::FindutilsDefault,
         Self::Grep,
         Self::PosixBasic,
         Self::PosixMinimalBasic,
@@ -201,7 +205,7 @@ impl RegexType {
         });
 
         match self {
-            Self::Emacs => Syntax::emacs(),
+            Self::Emacs | Self::FindutilsDefault => Syntax::emacs(),
             Self::Grep => Syntax::grep(),
             Self::PosixBasic => Syntax::posix_basic(),
             Self::PosixMinimalBasic => &POSIX_MINIMAL_BASIC,
@@ -220,11 +224,17 @@ impl RegexType {
             Self::PosixEgrep => rewrite_newline_alt(pattern, false),
             _ => Cow::Borrowed(pattern),
         };
-        let options = if ignore_case {
+        let mut options = if ignore_case {
             RegexOptions::REGEX_OPTION_IGNORECASE
         } else {
             RegexOptions::REGEX_OPTION_NONE
         };
+        // In GNU findutils, `.` matches `\n` for every regex type except
+        // `emacs` (`findutils-default` is `RE_SYNTAX_EMACS | RE_DOT_NEWLINE`).
+        // In Oniguruma, `REGEX_OPTION_MULTILINE` enables `.` matching `\n`.
+        if self != Self::Emacs {
+            options |= RegexOptions::REGEX_OPTION_MULTILINE;
+        }
         Regex::with_options(&pattern, options, self.syntax())
     }
 }
@@ -233,6 +243,7 @@ impl fmt::Display for RegexType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Emacs => write!(f, "emacs"),
+            Self::FindutilsDefault => write!(f, "findutils-default"),
             Self::Grep => write!(f, "grep"),
             Self::PosixBasic => write!(f, "posix-basic"),
             Self::PosixMinimalBasic => write!(f, "posix-minimal-basic"),
@@ -250,7 +261,8 @@ impl FromStr for RegexType {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "emacs" | "findutils-default" => Ok(Self::Emacs),
+            "emacs" => Ok(Self::Emacs),
+            "findutils-default" => Ok(Self::FindutilsDefault),
             "grep" => Ok(Self::Grep),
             // ed and sed are aliases for posix-basic
             "posix-basic" | "ed" | "sed" => Ok(Self::PosixBasic),
@@ -408,12 +420,59 @@ mod tests {
         }
         assert_eq!(
             RegexType::from_str("findutils-default").unwrap(),
-            RegexType::Emacs
+            RegexType::FindutilsDefault
         );
         assert_eq!(RegexType::from_str("egrep").unwrap(), RegexType::PosixEgrep);
+        for &ty in RegexType::VALUES {
+            assert_eq!(RegexType::from_str(&ty.to_string()).unwrap(), ty);
+        }
         let err = RegexType::from_str("bogus").unwrap_err().to_string();
         assert!(err.contains("'posix-minimal-basic'"), "{err}");
         assert!(err.contains("'gnu-awk'"), "{err}");
+    }
+
+    #[test]
+    fn dot_matches_newline_except_in_emacs() {
+        let newline_path = "weirdnames/\n/n";
+        let basic_pat = r".*/./\(m\|n\)";
+        let ext_pat = r".*/./(m|n)";
+
+        assert!(!RegexType::Emacs
+            .compile(basic_pat, false)
+            .unwrap()
+            .is_match(newline_path));
+        assert!(RegexType::FindutilsDefault
+            .compile(basic_pat, false)
+            .unwrap()
+            .is_match(newline_path));
+        assert!(RegexType::FindutilsDefault
+            .compile(r".*/./\(M\|N\)", true)
+            .unwrap()
+            .is_match(newline_path));
+        assert!(RegexType::Grep
+            .compile(basic_pat, false)
+            .unwrap()
+            .is_match(newline_path));
+        assert!(RegexType::PosixBasic
+            .compile(".*/./n", false)
+            .unwrap()
+            .is_match(newline_path));
+        assert!(RegexType::PosixMinimalBasic
+            .compile(".*/./n", false)
+            .unwrap()
+            .is_match(newline_path));
+        for ty in [
+            RegexType::PosixExtended,
+            RegexType::PosixEgrep,
+            RegexType::Awk,
+            RegexType::PosixAwk,
+            RegexType::GnuAwk,
+        ] {
+            assert!(
+                ty.compile(ext_pat, false).unwrap().is_match(newline_path),
+                "expected {ty} `.` to match newline"
+            );
+        }
     }
 
     #[test]
@@ -525,10 +584,46 @@ mod tests {
         assert!(bracket.is_match("a\nb"));
         assert!(!bracket.is_match("a|b"));
 
+        // Bracket expressions with POSIX classes, negated leading `]`, and escapes.
+        let posix_class = RegexType::PosixEgrep
+            .compile("[[:digit:]\n]x\n[[:alpha:]]y", false)
+            .unwrap();
+        assert!(posix_class.is_match("5x"));
+        assert!(posix_class.is_match("\nx"));
+        assert!(posix_class.is_match("ay"));
+
+        let negated_bracket = RegexType::PosixEgrep.compile("[^]x\n]a\nz", false).unwrap();
+        assert!(negated_bracket.is_match("ba"));
+        assert!(!negated_bracket.is_match("\na"));
+        assert!(negated_bracket.is_match("z"));
+
+        let escaped = RegexType::PosixEgrep
+            .compile("a\\.b\nc\\\\d", false)
+            .unwrap();
+        assert!(escaped.is_match("a.b"));
+        assert!(escaped.is_match(r"c\d"));
+
         // Invalid `{` is literal in `egrep`/`posix-egrep`.
         assert!(RegexType::PosixEgrep
             .compile("a{b", false)
             .unwrap()
             .is_match("a{b"));
+    }
+
+    #[test]
+    fn rewrite_newline_alt_handles_edge_cases() {
+        assert_eq!(rewrite_newline_alt("abc", false), "abc");
+        assert_eq!(rewrite_newline_alt("a\nb", false), "a|b");
+        assert_eq!(rewrite_newline_alt("a\nb", true), r"a\|b");
+        assert_eq!(
+            rewrite_newline_alt("[[:alpha:]\n]\nb", false),
+            "[[:alpha:]\n]|b"
+        );
+        assert_eq!(rewrite_newline_alt("[[.a.]\n]\nb", false), "[[.a.]\n]|b");
+        assert_eq!(rewrite_newline_alt("[^]\n]\nb", false), "[^]\n]|b");
+        assert_eq!(rewrite_newline_alt("[]\n]\nb", false), "[]\n]|b");
+        assert_eq!(rewrite_newline_alt("a\\\nb", false), "a\\\nb");
+        assert_eq!(rewrite_newline_alt("a\n\\", false), "a|\\");
+        assert_eq!(rewrite_newline_alt("[[\n", false), "[[\n");
     }
 }
