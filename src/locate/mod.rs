@@ -14,7 +14,7 @@ use std::{
 
 use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
-use onig::{Regex, RegexOptions, Syntax};
+use onig::Regex;
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
 
@@ -241,22 +241,7 @@ pub struct ParsedInfo {
 }
 
 fn make_regex(ty: RegexType, config: &Config, pattern: &str) -> Result<Regex, onig::Error> {
-    let syntax = match ty {
-        RegexType::Emacs => Syntax::emacs(),
-        RegexType::Grep => Syntax::grep(),
-        RegexType::PosixBasic => Syntax::posix_basic(),
-        RegexType::PosixExtended => Syntax::posix_extended(),
-    };
-
-    Regex::with_options(
-        pattern,
-        if config.ignore_case {
-            RegexOptions::REGEX_OPTION_IGNORECASE
-        } else {
-            RegexOptions::REGEX_OPTION_NONE
-        },
-        syntax,
-    )
+    ty.compile(pattern, config.ignore_case)
 }
 
 impl TryFrom<ArgMatches> for ParsedInfo {
@@ -442,18 +427,7 @@ fn uu_app() -> Command {
         .arg(
             Arg::new("regextype")
                 .long("regextype")
-                .value_parser([
-                    "findutils-default",
-                    "emacs",
-                    "gnu-awk",
-                    "grep",
-                    "posix-awk",
-                    "awk",
-                    "posix-basic",
-                    "posix-egrep",
-                    "egrep",
-                    "posix-extended",
-                ])
+                .value_parser(clap::builder::PossibleValuesParser::new(RegexType::NAMES))
                 .action(ArgAction::Set),
         )
         .arg(

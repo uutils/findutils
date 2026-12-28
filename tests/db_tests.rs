@@ -163,10 +163,19 @@ fn test_locate_statistics_without_pattern_counts_glob_metachars() {
 }
 
 #[rstest]
+#[case("findutils-default")]
+#[case("ed")]
 #[case("emacs")]
+#[case("gnu-awk")]
 #[case("grep")]
+#[case("posix-awk")]
+#[case("awk")]
 #[case("posix-basic")]
+#[case("posix-egrep")]
+#[case("egrep")]
 #[case("posix-extended")]
+#[case("posix-minimal-basic")]
+#[case("sed")]
 fn test_locate_regex(#[case] input: &str) {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
@@ -178,6 +187,22 @@ fn test_locate_regex(#[case] input: &str) {
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn test_locate_regextype_syntax_differences() {
+    // In `posix-awk`, `{3}` is an interval matching `abbbc`; in `awk`, `{3}` is literal.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["ab{3}c", "--regex", "--regextype=posix-awk", DB_FLAG])
+        .assert()
+        .success();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["ab{3}c", "--regex", "--regextype=awk", DB_FLAG])
+        .assert()
+        .failure();
 }
 
 #[rstest]

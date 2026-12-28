@@ -1214,6 +1214,69 @@ fn regex_types() {
         .succeeds()
         .no_stderr()
         .stdout_contains("teeest");
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "findutils-default", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te+st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "posix-minimal-basic", "-regex"])
+        .arg(fix_up_regex_slashes(r".*/te\{1,3\}st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    for regextype in ["egrep", "posix-egrep", "posix-awk", "gnu-awk"] {
+        ucmd()
+            .arg(temp_dir_path)
+            .args(&["-regextype", regextype, "-regex"])
+            .arg(fix_up_regex_slashes(".*/te{1,3}st"))
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("teeest");
+    }
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "awk", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te+st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    // In `awk`, `{1,3}` is literal rather than an interval quantifier.
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "awk", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te{1,3}st"))
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+
+    // In `posix-minimal-basic`, `\+` is literal `+`, not one-or-more.
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "posix-minimal-basic", "-regex"])
+        .arg(fix_up_regex_slashes(r".*/te\+st"))
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+
+    // `egrep` and `posix-egrep` treat newlines as alternation.
+    for regextype in ["egrep", "posix-egrep", "grep"] {
+        ucmd()
+            .arg(temp_dir_path)
+            .args(&["-regextype", regextype, "-regex"])
+            .arg(fix_up_regex_slashes(".*/nomatch\n.*/teeest"))
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("teeest");
+    }
 }
 
 #[rstest::rstest]
