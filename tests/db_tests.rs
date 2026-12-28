@@ -180,6 +180,20 @@ fn test_locate_regex(#[case] input: &str) {
         .success();
 }
 
+#[test]
+fn test_locate_regex_basic_alternation() {
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            r"nothing\|abbbc",
+            "--regex",
+            "--regextype=posix-basic",
+            DB_FLAG,
+        ])
+        .assert()
+        .success();
+}
+
 #[rstest]
 #[case("--all")]
 #[case("-A")]

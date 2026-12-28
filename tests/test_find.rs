@@ -1217,6 +1217,26 @@ fn regex_types() {
 }
 
 #[rstest::rstest]
+fn regex_basic_alternation(
+    #[values("ed", "grep", "posix-basic", "sed")] regex_type: &str,
+    #[values("-regex", "-iregex")] predicate: &str,
+) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    for name in ["a.c", "b.cpp", "c.h"] {
+        File::create(temp_dir.path().join(name)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[".", "-sorted", "-regextype", regex_type, predicate])
+        .arg(r".*\.\(c\|cpp\)")
+        .args(&["-printf", "%f\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_only("a.c\nb.cpp\n");
+}
+
+#[rstest::rstest]
 #[case::inherited(
     &["-regextype", "posix-basic", "("],
     &[")"],

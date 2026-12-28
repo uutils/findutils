@@ -4,9 +4,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::{error::Error, fmt, str::FromStr};
+use std::{error::Error, fmt, str::FromStr, sync::LazyLock};
 
-use onig::{Regex, RegexOptions, Syntax};
+use onig::{Regex, RegexOptions, Syntax, SyntaxOperator};
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -46,6 +46,24 @@ impl RegexType {
         Self::PosixBasic,
         Self::PosixExtended,
     ];
+
+    /// The Oniguruma syntax that parses this type of regex.
+    pub fn syntax(self) -> &'static Syntax {
+        // POSIX has no alternation in basic regexes, so Oniguruma leaves it
+        // out, but GNU find and locate support `\|` there.
+        static POSIX_BASIC: LazyLock<Syntax> = LazyLock::new(|| {
+            let mut syntax = *Syntax::posix_basic();
+            syntax.enable_operators(SyntaxOperator::SYNTAX_OPERATOR_ESC_VBAR_ALT);
+            syntax
+        });
+
+        match self {
+            Self::Emacs => Syntax::emacs(),
+            Self::Grep => Syntax::grep(),
+            Self::PosixBasic => &POSIX_BASIC,
+            Self::PosixExtended => Syntax::posix_extended(),
+        }
+    }
 }
 
 impl fmt::Display for RegexType {
@@ -85,13 +103,6 @@ impl RegexMatcher {
         pattern: &str,
         ignore_case: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let syntax = match regex_type {
-            RegexType::Emacs => Syntax::emacs(),
-            RegexType::Grep => Syntax::grep(),
-            RegexType::PosixBasic => Syntax::posix_basic(),
-            RegexType::PosixExtended => Syntax::posix_extended(),
-        };
-
         let regex = Regex::with_options(
             pattern,
             if ignore_case {
@@ -99,7 +110,7 @@ impl RegexMatcher {
             } else {
                 RegexOptions::REGEX_OPTION_NONE
             },
-            syntax,
+            regex_type.syntax(),
         )?;
         Ok(Self { regex })
     }
