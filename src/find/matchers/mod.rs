@@ -1635,19 +1635,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_not_needs_expression() {
-        for arg in &["-not", "!"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg], &mut config) {
-                assert!(e.to_string().contains("expected an expression"));
-            } else {
-                panic!("parsing argument lists that end in -not should fail");
-            }
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_not_double_negation() {
         for arg in &["-not", "!"] {
             let abbbc_lower = get_dir_entry_for("./test_data/simple", "abbbc");
@@ -1672,89 +1659,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_top_level_matcher_missing_args() {
-        for arg in &["-iname", "-name", "-type"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg], &mut config) {
-                assert_eq!(e.to_string(), format!("missing argument to `{arg}'"));
-            } else {
-                panic!("parsing argument lists that end in -not should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_or_without_expr1() {
-        for arg in &["-or", "-o"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg, "-true"], &mut config) {
-                assert!(e.to_string().contains("you have used a binary operator"));
-            } else {
-                panic!("parsing argument list that begins with -or should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_or_without_expr2() {
-        for arg in &["-or", "-o"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&["-true", arg], &mut config) {
-                assert!(e.to_string().contains("expected an expression"));
-            } else {
-                panic!("parsing argument list that ends with -or should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_and_without_expr1() {
-        // The operator is named as it was spelled, not normalised to `-a`.
-        for arg in ["-and", "-a"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg, "-true"], &mut config) {
-                assert_eq!(
-                    e.to_string(),
-                    format!(
-                        "invalid expression; you have used a binary operator \
-                         '{arg}' with nothing before it."
-                    )
-                );
-            } else {
-                panic!("parsing argument list that begins with {arg} should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_and_without_expr2() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "-a"], &mut config) {
-            assert!(e.to_string().contains("expected an expression"));
-        } else {
-            panic!("parsing argument list that ends with -or should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_operator_after_and() {
-        for second in ["-a", "-and", "-o", "-or", ","] {
-            let mut config = Config::default();
-
-            let result = build_top_level_matcher(&["-true", "-a", second, "-true"], &mut config);
-            match result {
-                Err(e) => assert_eq!(
-                    e.to_string(),
-                    nothing_before_operator_error(second).to_string()
-                ),
-                Ok(_) => panic!("{second} right after -a should fail"),
-            }
+    #[rstest::rstest]
+    #[case::missing_argument_iname(&["-iname"], "missing argument to `-iname'")]
+    #[case::missing_argument_name(&["-name"], "missing argument to `-name'")]
+    #[case::missing_argument_type(&["-type"], "missing argument to `-type'")]
+    #[case::starts_with_or(&["-or", "-true"], "invalid expression; you have used a binary operator '-or' with nothing before it.")]
+    #[case::starts_with_o(&["-o", "-true"], "invalid expression; you have used a binary operator '-o' with nothing before it.")]
+    #[case::starts_with_and(&["-and", "-true"], "invalid expression; you have used a binary operator '-and' with nothing before it.")]
+    #[case::starts_with_a(&["-a", "-true"], "invalid expression; you have used a binary operator '-a' with nothing before it.")]
+    #[case::starts_with_comma(&[",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    #[case::comma_after_o(&["-true", "-o", ",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    #[case::a_after_a(&["-true", "-a", "-a", "-true"], "invalid expression; you have used a binary operator '-a' with nothing before it.")]
+    #[case::and_after_a(&["-true", "-a", "-and", "-true"], "invalid expression; you have used a binary operator '-and' with nothing before it.")]
+    #[case::o_after_a(&["-true", "-a", "-o", "-true"], "invalid expression; you have used a binary operator '-o' with nothing before it.")]
+    #[case::or_after_a(&["-true", "-a", "-or", "-true"], "invalid expression; you have used a binary operator '-or' with nothing before it.")]
+    #[case::comma_after_a(&["-true", "-a", ",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    // An operator left dangling at the end names only itself; one cut off
+    // by a ')' names both, since the ')' is what ended the expression.
+    #[case::only_not(&["-not"], "expected an expression after '-not'")]
+    #[case::only_bang(&["!"], "expected an expression after '!'")]
+    #[case::ends_with_or(&["-true", "-or"], "expected an expression after '-or'")]
+    #[case::ends_with_o(&["-true", "-o"], "expected an expression after '-o'")]
+    #[case::ends_with_a(&["-true", "-a"], "expected an expression after '-a'")]
+    #[case::ends_with_comma(&["-true", ","], "expected an expression after ','")]
+    #[case::false_ends_with_comma(&["-false", ","], "expected an expression after ','")]
+    #[case::or_before_bracket(&["(", "-empty", "-or", ")"], "expected an expression between '-or' and ')'")]
+    #[case::bang_before_bracket(&["(", "!", ")", "-print"], "expected an expression between '!' and ')'")]
+    #[case::not_enough_brackets(&["-true", "("], "invalid expression; I was expecting to find a ')' somewhere but did not see one.")]
+    #[case::too_many_brackets(&["-type", "f", "(", "-name", "*.txt", ")", ")"], "you have too many ')'")]
+    #[case::empty_brackets(&["-true", "(", ")"], "invalid expression; empty parentheses are not allowed.")]
+    fn build_top_level_matcher_rejects_malformed_expression(
+        #[case] args: &[&str],
+        #[case] expected: &str,
+    ) {
+        match build_top_level_matcher(args, &mut Config::default()) {
+            Err(e) => assert_eq!(e.to_string(), expected),
+            Ok(_) => panic!("{args:?} should fail to parse"),
         }
     }
 
@@ -1852,84 +1792,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_list_without_expr1() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&[",", "-true"], &mut config) {
-            assert!(e.to_string().contains("you have used a binary operator"));
-        } else {
-            panic!("parsing argument list that begins with , should fail");
-        }
-
-        if let Err(e) = build_top_level_matcher(&["-true", "-o", ",", "-true"], &mut config) {
-            assert!(e.to_string().contains("you have used a binary operator"));
-        } else {
-            panic!("parsing argument list that contains '-o  ,' should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_list_without_expr2() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", ","], &mut config) {
-            assert!(e.to_string().contains("expected an expression"));
-        } else {
-            panic!("parsing argument list that ends with , should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_not_enough_brackets() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "("], &mut config) {
-            assert!(e.to_string().contains("I was expecting to find a ')'"));
-        } else {
-            panic!("parsing argument list with not enough closing brackets should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_too_many_brackets() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(
-            &["-type", "f", "(", "-name", "*.txt", ")", ")"],
-            &mut config,
-        ) {
-            assert_eq!(e.to_string(), "you have too many ')'");
-        } else {
-            panic!("parsing argument list with too many closing brackets should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_operator_without_operand() {
-        // An operator left dangling at the end names only itself; one cut off
-        // by a ')' names both, since the ')' is what ended the expression.
-        let cases: [(&[&str], &str); 4] = [
-            (&["-false", ","], "expected an expression after ','"),
-            (&["-not"], "expected an expression after '-not'"),
-            (
-                &["(", "-empty", "-or", ")"],
-                "expected an expression between '-or' and ')'",
-            ),
-            (
-                &["(", "!", ")", "-print"],
-                "expected an expression between '!' and ')'",
-            ),
-        ];
-        for (args, expected) in cases {
-            let mut config = Config::default();
-            match build_top_level_matcher(args, &mut config) {
-                Err(e) => assert_eq!(e.to_string(), expected),
-                Ok(_) => panic!("{args:?} should fail to parse"),
-            }
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_can_use_bracket_as_arg() {
         let mut config = Config::default();
         // make sure that if we use a bracket as an argument (e.g. to -name)
@@ -1979,17 +1841,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_expression_empty_parentheses() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "(", ")"], &mut config) {
-            assert!(e.to_string().contains("empty parentheses are not allowed"));
-        } else {
-            panic!("parsing argument list with empty parentheses in an expression should fail");
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_follow_config() {
         let mut config = Config::default();
 
@@ -1998,140 +1849,53 @@ mod tests {
         assert_eq!(config.follow, Follow::Always);
     }
 
-    #[test]
-    fn comparable_value_matches() {
-        assert!(
-            !ComparableValue::LessThan(0).matches(0),
-            "0 should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).matches(0),
-            "0 should be less than max_value"
-        );
-        assert!(
-            !ComparableValue::LessThan(0).matches(u64::MAX),
-            "max_value should not be less than 0"
-        );
-        assert!(
-            !ComparableValue::LessThan(u64::MAX).matches(u64::MAX),
-            "max_value should not be less than max_value"
-        );
-
-        assert!(
-            ComparableValue::EqualTo(0).matches(0),
-            "0 should be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).matches(0),
-            "0 should not be equal to max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).matches(u64::MAX),
-            "max_value should not be equal to 0"
-        );
-        assert!(
-            ComparableValue::EqualTo(u64::MAX).matches(u64::MAX),
-            "max_value should be equal to max_value"
-        );
-
-        assert!(
-            !ComparableValue::MoreThan(0).matches(0),
-            "0 should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).matches(0),
-            "0 should not be more than max_value"
-        );
-        assert!(
-            ComparableValue::MoreThan(0).matches(u64::MAX),
-            "max_value should be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).matches(u64::MAX),
-            "max_value should not be more than max_value"
-        );
+    #[rstest::rstest]
+    #[case(ComparableValue::LessThan(0), 0, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), 0, true)]
+    #[case(ComparableValue::LessThan(0), u64::MAX, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), u64::MAX, false)]
+    #[case(ComparableValue::EqualTo(0), 0, true)]
+    #[case(ComparableValue::EqualTo(u64::MAX), 0, false)]
+    #[case(ComparableValue::EqualTo(0), u64::MAX, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), u64::MAX, true)]
+    #[case(ComparableValue::MoreThan(0), 0, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), 0, false)]
+    #[case(ComparableValue::MoreThan(0), u64::MAX, true)]
+    #[case(ComparableValue::MoreThan(u64::MAX), u64::MAX, false)]
+    fn comparable_value_matches(
+        #[case] comparable: ComparableValue,
+        #[case] value: u64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(comparable.matches(value), expected);
     }
 
-    #[test]
-    fn comparable_value_imatches() {
-        assert!(
-            !ComparableValue::LessThan(0).imatches(0),
-            "0 should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(0),
-            "0 should be less than max_value"
-        );
-        assert!(
-            !ComparableValue::LessThan(0).imatches(i64::MAX),
-            "max_value should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(i64::MAX),
-            "max_value should be less than max_value"
-        );
-        assert!(
-            ComparableValue::LessThan(0).imatches(i64::MIN),
-            "min_value should be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(i64::MIN),
-            "min_value should be less than max_value"
-        );
-
-        assert!(
-            ComparableValue::EqualTo(0).imatches(0),
-            "0 should be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(0),
-            "0 should not be equal to max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).imatches(i64::MAX),
-            "max_value should not be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(i64::MAX),
-            "max_value should not be equal to i64::max_value"
-        );
-        assert!(
-            ComparableValue::EqualTo(i64::MAX as u64).imatches(i64::MAX),
-            "i64::max_value should be equal to i64::max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).imatches(i64::MIN),
-            "min_value should not be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(i64::MIN),
-            "min_value should not be equal to max_value"
-        );
-
-        assert!(
-            !ComparableValue::MoreThan(0).imatches(0),
-            "0 should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(0),
-            "0 should not be more than max_value"
-        );
-        assert!(
-            ComparableValue::MoreThan(0).imatches(i64::MAX),
-            "max_value should be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(i64::MAX),
-            "max_value should not be more than max_value"
-        );
-        assert!(
-            !ComparableValue::MoreThan(0).imatches(i64::MIN),
-            "min_value should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(i64::MIN),
-            "min_value should not be more than max_value"
-        );
+    #[rstest::rstest]
+    #[case(ComparableValue::LessThan(0), 0, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), 0, true)]
+    #[case(ComparableValue::LessThan(0), i64::MAX, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), i64::MAX, true)]
+    #[case(ComparableValue::LessThan(0), i64::MIN, true)]
+    #[case(ComparableValue::LessThan(u64::MAX), i64::MIN, true)]
+    #[case(ComparableValue::EqualTo(0), 0, true)]
+    #[case(ComparableValue::EqualTo(u64::MAX), 0, false)]
+    #[case(ComparableValue::EqualTo(0), i64::MAX, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), i64::MAX, false)]
+    #[case(ComparableValue::EqualTo(i64::MAX as u64), i64::MAX, true)]
+    #[case(ComparableValue::EqualTo(0), i64::MIN, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), i64::MIN, false)]
+    #[case(ComparableValue::MoreThan(0), 0, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), 0, false)]
+    #[case(ComparableValue::MoreThan(0), i64::MAX, true)]
+    #[case(ComparableValue::MoreThan(u64::MAX), i64::MAX, false)]
+    #[case(ComparableValue::MoreThan(0), i64::MIN, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), i64::MIN, false)]
+    fn comparable_value_imatches(
+        #[case] comparable: ComparableValue,
+        #[case] value: i64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(comparable.imatches(value), expected);
     }
 
     #[test]
