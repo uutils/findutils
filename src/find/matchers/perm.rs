@@ -62,8 +62,9 @@ mod parsing {
         } else if pattern.contains(|c: char| c.is_ascii_digit()) {
             parse_numeric(0, pattern, for_dir).ok()
         } else {
+            let umask = uucore::mode::get_umask();
             pattern.split(',').try_fold(0, |mode, chunk| {
-                parse_symbolic(mode, chunk, 0, for_dir).ok()
+                parse_symbolic(mode, chunk, umask, for_dir).ok()
             })
         }
     }
@@ -234,6 +235,17 @@ mod tests {
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn parsing_omitted_who_uses_umask() {
+        uucore::mode::with_umask(0o002, || {
+            assert_parse("-+rwx", AtLeast, 0o775);
+            assert_parse("-+w", AtLeast, 0o220);
+        });
+        uucore::mode::with_umask(0o022, || {
+            assert_parse("/+rwx", AnyOf, 0o755);
+        });
     }
 
     #[test]
