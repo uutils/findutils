@@ -67,72 +67,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn matching_with_wrong_case_returns_false() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("A*C", false);
-        let deps = FakeDependencies::new();
-        assert!(!matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn matching_with_right_case_returns_true() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("abb?c", false);
-        let deps = FakeDependencies::new();
-        assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn not_matching_returns_false() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("shouldn't match", false);
-        let deps = FakeDependencies::new();
-        assert!(!matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn matches_against_link_file_name() {
+    #[rstest::rstest]
+    #[case::wrong_case("simple", "abbbc", "A*C", false, false)]
+    #[case::right_case("simple", "abbbc", "abb?c", false, true)]
+    #[case::no_match("simple", "abbbc", "shouldn't match", false, false)]
+    #[case::link_name("links", "link-f", "link?f", false, true)]
+    #[case::caseless_wrong_case("simple", "abbbc", "A*C", true, true)]
+    #[case::caseless_right_case("simple", "abbbc", "abb?c", true, true)]
+    #[case::caseless_no_match("simple", "abbbc", "shouldn't match", true, false)]
+    #[case::caseless_link_name("links", "link-f", "linK?f", true, true)]
+    fn matches_file_name(
+        #[case] directory: &str,
+        #[case] file_name: &str,
+        #[case] pattern: &str,
+        #[case] caseless: bool,
+        #[case] expected: bool,
+    ) {
         create_file_link();
 
-        let link_f = get_dir_entry_for("test_data/links", "link-f");
-        let matcher = NameMatcher::new("link?f", false);
+        let entry = get_dir_entry_for(&format!("test_data/{directory}"), file_name);
+        let matcher = NameMatcher::new(pattern, caseless);
         let deps = FakeDependencies::new();
-        assert!(matcher.matches(&link_f, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn caseless_matching_with_wrong_case_returns_true() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("A*C", true);
-        let deps = FakeDependencies::new();
-        assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn caseless_matching_with_right_case_returns_true() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("abb?c", true);
-        let deps = FakeDependencies::new();
-        assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn caseless_not_matching_returns_false() {
-        let abbbc = get_dir_entry_for("test_data/simple", "abbbc");
-        let matcher = NameMatcher::new("shouldn't match", true);
-        let deps = FakeDependencies::new();
-        assert!(!matcher.matches(&abbbc, &mut deps.new_matcher_io()));
-    }
-
-    #[test]
-    fn caseless_matches_against_link_file_name() {
-        create_file_link();
-
-        let link_f = get_dir_entry_for("test_data/links", "link-f");
-        let matcher = NameMatcher::new("linK?f", true);
-        let deps = FakeDependencies::new();
-        assert!(matcher.matches(&link_f, &mut deps.new_matcher_io()));
+        assert_eq!(
+            matcher.matches(&entry, &mut deps.new_matcher_io()),
+            expected
+        );
     }
 
     #[test]
