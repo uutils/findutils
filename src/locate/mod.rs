@@ -240,10 +240,6 @@ pub struct ParsedInfo {
     config: Config,
 }
 
-fn make_regex(ty: RegexType, config: &Config, pattern: &str) -> Result<Regex, onig::Error> {
-    ty.compile(pattern, config.ignore_case)
-}
-
 impl TryFrom<ArgMatches> for ParsedInfo {
     type Error = Error;
 
@@ -297,11 +293,12 @@ impl TryFrom<ArgMatches> for ParsedInfo {
             value
                 .get_one::<String>("regextype")
                 .and_then(|s| RegexType::from_str(s.as_str()).ok())
-                .unwrap_or(RegexType::Emacs)
+                .unwrap_or_default()
         }) {
             let mut compiled = Vec::with_capacity(patterns.len());
             for pattern in patterns {
-                let regex = make_regex(ty, &config, &pattern)
+                let regex = ty
+                    .compile(&pattern, config.ignore_case)
                     .map_err(|e| Error::InvalidRegex(format!("{pattern}: {e}")))?;
                 compiled.push(regex);
             }
@@ -427,7 +424,7 @@ fn uu_app() -> Command {
         .arg(
             Arg::new("regextype")
                 .long("regextype")
-                .value_parser(clap::builder::PossibleValuesParser::new(RegexType::NAMES))
+                .value_parser(clap::builder::PossibleValuesParser::new(RegexType::names()))
                 .action(ArgAction::Set),
         )
         .arg(

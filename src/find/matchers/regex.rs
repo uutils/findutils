@@ -21,8 +21,7 @@ impl fmt::Display for ParseRegexTypeError {
             f,
             "Invalid regex type: {} (must be one of {})",
             self.0,
-            RegexType::NAMES
-                .iter()
+            RegexType::names()
                 .map(|t| format!("'{t}'"))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -32,8 +31,8 @@ impl fmt::Display for ParseRegexTypeError {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum RegexType {
-    #[default]
     Emacs,
+    #[default]
     FindutilsDefault,
     Grep,
     PosixBasic,
@@ -43,6 +42,13 @@ pub enum RegexType {
     Awk,
     PosixAwk,
     GnuAwk,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BracketState {
+    AfterOpen,
+    AfterNegation,
+    Inside,
 }
 
 const GNU_WORD_AND_BUF_OPS: SyntaxOperator = SyntaxOperator::SYNTAX_OPERATOR_ESC_W_WORD
@@ -60,11 +66,10 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
 
     let mut out = String::with_capacity(pattern.len() + 8);
     let mut chars = pattern.chars().peekable();
-    let mut in_bracket = false;
-    let mut bracket_start = false;
+    let mut bracket: Option<BracketState> = None;
 
     while let Some(ch) = chars.next() {
-        if in_bracket {
+        if let Some(state) = bracket {
             out.push(ch);
             match (ch, chars.peek().copied()) {
                 ('[', Some(delim @ (':' | '.' | '='))) => {
@@ -78,16 +83,18 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
                             break;
                         }
                     }
-                    bracket_start = false;
+                    bracket = Some(BracketState::Inside);
                 }
-                ('^', _) if bracket_start => {
-                    // Negation right after '[' keeps ']' literal as the next char.
+                ('^', _) if state == BracketState::AfterOpen => {
+                    // Negation right after '[' keeps a following ']' literal,
+                    // whereas a second '^' (e.g. `[^^]`) is ordinary.
+                    bracket = Some(BracketState::AfterNegation);
                 }
-                (']', _) if !bracket_start => {
-                    in_bracket = false;
+                (']', _) if state == BracketState::Inside => {
+                    bracket = None;
                 }
                 _ => {
-                    bracket_start = false;
+                    bracket = Some(BracketState::Inside);
                 }
             }
             continue;
@@ -101,8 +108,7 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
                 }
             }
             '[' => {
-                in_bracket = true;
-                bracket_start = true;
+                bracket = Some(BracketState::AfterOpen);
                 out.push('[');
             }
             '\n' => {
@@ -120,35 +126,30 @@ fn rewrite_newline_alt(pattern: &str, escaped_alt: bool) -> Cow<'_, str> {
 }
 
 impl RegexType {
-    pub const VALUES: &'static [Self] = &[
-        Self::Emacs,
-        Self::FindutilsDefault,
-        Self::Grep,
-        Self::PosixBasic,
-        Self::PosixMinimalBasic,
-        Self::PosixExtended,
-        Self::PosixEgrep,
-        Self::Awk,
-        Self::PosixAwk,
-        Self::GnuAwk,
+    /// All accepted `-regextype` / `--regextype` names paired with their syntax
+    /// variant. Canonical names come before aliases so `Display` finds the
+    /// canonical name first.
+    const ENTRIES: &'static [(&'static str, Self)] = &[
+        ("findutils-default", Self::FindutilsDefault),
+        ("emacs", Self::Emacs),
+        ("gnu-awk", Self::GnuAwk),
+        ("grep", Self::Grep),
+        ("posix-awk", Self::PosixAwk),
+        ("awk", Self::Awk),
+        ("posix-basic", Self::PosixBasic),
+        ("posix-egrep", Self::PosixEgrep),
+        ("posix-extended", Self::PosixExtended),
+        ("posix-minimal-basic", Self::PosixMinimalBasic),
+        // Aliases
+        ("ed", Self::PosixBasic),
+        ("sed", Self::PosixBasic),
+        ("egrep", Self::PosixEgrep),
     ];
 
     /// All accepted `-regextype` / `--regextype` names, including aliases.
-    pub const NAMES: &'static [&'static str] = &[
-        "findutils-default",
-        "ed",
-        "emacs",
-        "gnu-awk",
-        "grep",
-        "posix-awk",
-        "awk",
-        "posix-basic",
-        "posix-egrep",
-        "egrep",
-        "posix-extended",
-        "posix-minimal-basic",
-        "sed",
-    ];
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        Self::ENTRIES.iter().map(|&(name, _)| name)
+    }
 
     fn syntax(self) -> &'static Syntax {
         static POSIX_MINIMAL_BASIC: LazyLock<Syntax> = LazyLock::new(|| {
@@ -229,9 +230,9 @@ impl RegexType {
         } else {
             RegexOptions::REGEX_OPTION_NONE
         };
-        // In GNU findutils, `.` matches `\n` for every regex type except
-        // `emacs` (`findutils-default` is `RE_SYNTAX_EMACS | RE_DOT_NEWLINE`).
-        // In Oniguruma, `REGEX_OPTION_MULTILINE` enables `.` matching `\n`.
+        // As documented in the find(1) manual and observed with GNU find, `.`
+        // matches `\n` for every regex type except `emacs`. In Oniguruma,
+        // `REGEX_OPTION_MULTILINE` enables `.` matching `\n`.
         if self != Self::Emacs {
             options |= RegexOptions::REGEX_OPTION_MULTILINE;
         }
@@ -241,18 +242,11 @@ impl RegexType {
 
 impl fmt::Display for RegexType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Emacs => write!(f, "emacs"),
-            Self::FindutilsDefault => write!(f, "findutils-default"),
-            Self::Grep => write!(f, "grep"),
-            Self::PosixBasic => write!(f, "posix-basic"),
-            Self::PosixMinimalBasic => write!(f, "posix-minimal-basic"),
-            Self::PosixExtended => write!(f, "posix-extended"),
-            Self::PosixEgrep => write!(f, "posix-egrep"),
-            Self::Awk => write!(f, "awk"),
-            Self::PosixAwk => write!(f, "posix-awk"),
-            Self::GnuAwk => write!(f, "gnu-awk"),
-        }
+        let name = Self::ENTRIES
+            .iter()
+            .find_map(|&(name, ty)| (ty == *self).then_some(name))
+            .expect("every RegexType variant is listed in ENTRIES");
+        f.write_str(name)
     }
 }
 
@@ -260,20 +254,10 @@ impl FromStr for RegexType {
     type Err = ParseRegexTypeError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "emacs" => Ok(Self::Emacs),
-            "findutils-default" => Ok(Self::FindutilsDefault),
-            "grep" => Ok(Self::Grep),
-            // ed and sed are aliases for posix-basic
-            "posix-basic" | "ed" | "sed" => Ok(Self::PosixBasic),
-            "posix-minimal-basic" => Ok(Self::PosixMinimalBasic),
-            "posix-extended" => Ok(Self::PosixExtended),
-            "egrep" | "posix-egrep" => Ok(Self::PosixEgrep),
-            "awk" => Ok(Self::Awk),
-            "posix-awk" => Ok(Self::PosixAwk),
-            "gnu-awk" => Ok(Self::GnuAwk),
-            _ => Err(ParseRegexTypeError(s.to_owned())),
-        }
+        Self::ENTRIES
+            .iter()
+            .find_map(|&(name, ty)| (name == s).then_some(ty))
+            .ok_or_else(|| ParseRegexTypeError(s.to_owned()))
     }
 }
 
@@ -412,20 +396,21 @@ mod tests {
 
     #[test]
     fn all_gnu_regextype_names_parse() {
-        for name in RegexType::NAMES {
-            assert!(
-                RegexType::from_str(name).is_ok(),
-                "expected {name:?} to parse as a valid RegexType"
-            );
+        for name in RegexType::names() {
+            let ty = RegexType::from_str(name)
+                .unwrap_or_else(|e| panic!("expected {name:?} to parse: {e}"));
+            assert_eq!(RegexType::from_str(&ty.to_string()).unwrap(), ty);
         }
+        assert_eq!(RegexType::default(), RegexType::FindutilsDefault);
         assert_eq!(
             RegexType::from_str("findutils-default").unwrap(),
             RegexType::FindutilsDefault
         );
+        assert_eq!(RegexType::from_str("ed").unwrap(), RegexType::PosixBasic);
+        assert_eq!(RegexType::from_str("sed").unwrap(), RegexType::PosixBasic);
         assert_eq!(RegexType::from_str("egrep").unwrap(), RegexType::PosixEgrep);
-        for &ty in RegexType::VALUES {
-            assert_eq!(RegexType::from_str(&ty.to_string()).unwrap(), ty);
-        }
+        assert_eq!(RegexType::PosixBasic.to_string(), "posix-basic");
+        assert_eq!(RegexType::PosixEgrep.to_string(), "posix-egrep");
         let err = RegexType::from_str("bogus").unwrap_err().to_string();
         assert!(err.contains("'posix-minimal-basic'"), "{err}");
         assert!(err.contains("'gnu-awk'"), "{err}");
@@ -621,6 +606,8 @@ mod tests {
         );
         assert_eq!(rewrite_newline_alt("[[.a.]\n]\nb", false), "[[.a.]\n]|b");
         assert_eq!(rewrite_newline_alt("[^]\n]\nb", false), "[^]\n]|b");
+        assert_eq!(rewrite_newline_alt("[^^]\nb", false), "[^^]|b");
+        assert_eq!(rewrite_newline_alt("[^^]\nb", true), r"[^^]\|b");
         assert_eq!(rewrite_newline_alt("[]\n]\nb", false), "[]\n]|b");
         assert_eq!(rewrite_newline_alt("a\\\nb", false), "a\\\nb");
         assert_eq!(rewrite_newline_alt("a\n\\", false), "a|\\");

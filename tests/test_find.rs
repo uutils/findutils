@@ -1279,6 +1279,43 @@ fn regex_types() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn regex_default_matches_newline() {
+    let temp_dir = Builder::new().prefix("regex_newline").tempdir().unwrap();
+    let nl_dir = temp_dir.path().join("a\nb");
+    fs::create_dir(&nl_dir).unwrap();
+    File::create(nl_dir.join("n")).unwrap();
+
+    // Without `-regextype` (`findutils-default`), `.` matches `\n`.
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-regex", r".*/a.b/\(m\|n\)"])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("a\nb/n");
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&[
+            "-regextype",
+            "findutils-default",
+            "-regex",
+            r".*/a.b/\(m\|n\)",
+        ])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("a\nb/n");
+
+    // In `emacs`, `.` does not match `\n`.
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-regextype", "emacs", "-regex", r".*/a.b/\(m\|n\)"])
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+}
+
 #[rstest::rstest]
 #[case::inherited(
     &["-regextype", "posix-basic", "("],
