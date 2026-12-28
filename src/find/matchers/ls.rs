@@ -71,6 +71,35 @@ pub struct Ls {
     stdout_errors: StdoutErrors,
 }
 
+/// Escape a file name the way GNU `find -ls` does: white space, `"` and `\`
+/// are backslash-escaped, common controls get their C escapes, and any other
+/// non-printable byte is written as a three-digit octal escape. The result is
+/// ASCII, so invalid UTF-8 in a name is preserved as octal bytes instead of
+/// being replaced.
+fn escape_name(name: &[u8]) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for &byte in name {
+        match byte {
+            b' ' => escaped.push_str("\\ "),
+            b'"' => escaped.push_str("\\\""),
+            b'\\' => escaped.push_str("\\\\"),
+            b'\x08' => escaped.push_str("\\b"),
+            b'\t' => escaped.push_str("\\t"),
+            b'\n' => escaped.push_str("\\n"),
+            b'\x0c' => escaped.push_str("\\f"),
+            b'\r' => escaped.push_str("\\r"),
+            0x21..=0x7e => escaped.push(char::from(byte)),
+            _ => {
+                escaped.push('\\');
+                escaped.push(char::from(b'0' + ((byte >> 6) & 7)));
+                escaped.push(char::from(b'0' + ((byte >> 3) & 7)));
+                escaped.push(char::from(b'0' + (byte & 7)));
+            }
+        }
+    }
+    escaped
+}
+
 /// Print GNU find's one-line diagnostic for an entry whose stat failed and
 /// record the failure in the exit status; the walk carries on with the next
 /// entry, the way GNU find does. `WalkEntry::metadata()` wraps the stat error
@@ -156,11 +185,11 @@ impl Ls {
             metadata.size().to_string()
         };
         let last_modified = Self::format_last_modified(metadata, matcher_io.now());
-        let mut path = file_info.path().to_string_lossy().into_owned();
+        let mut path = escape_name(file_info.path().as_os_str().as_encoded_bytes());
         if file_info.file_type().is_symlink() {
             if let Ok(target) = std::fs::read_link(file_info.path()) {
                 path.push_str(" -> ");
-                path.push_str(&target.to_string_lossy());
+                path.push_str(&escape_name(target.as_os_str().as_encoded_bytes()));
             }
         }
 
@@ -240,7 +269,7 @@ impl Ls {
         let user = 0;
         let group = 0;
         let last_modified = Self::format_last_modified(metadata, matcher_io.now());
-        let path = file_info.path().to_string_lossy();
+        let path = escape_name(file_info.path().as_os_str().as_encoded_bytes());
 
         match writeln!(
             out,
@@ -300,7 +329,19 @@ mod tests {
 
     use jiff::tz::TimeZone;
 
-    use super::format_date;
+    use super::{escape_name, format_date};
+
+    #[test]
+    fn escape_name_matches_gnu_quoting() {
+        assert_eq!(escape_name(b"plain-name_1.txt"), "plain-name_1.txt");
+        assert_eq!(escape_name(b"sp ace"), r"sp\ ace");
+        assert_eq!(escape_name(b"q\"uote"), r#"q\"uote"#);
+        assert_eq!(escape_name(b"back\\slash"), r"back\\slash");
+        assert_eq!(escape_name(b"\x08\t\n\x0b\x0c\r"), r"\b\t\n\013\f\r");
+        assert_eq!(escape_name(b"\x00\x07\x1b\x7f"), r"\000\007\033\177");
+        assert_eq!(escape_name("caf\u{e9}".as_bytes()), r"caf\303\251");
+        assert_eq!(escape_name(b"bad\xffname"), r"bad\377name");
+    }
 
     #[test]
     fn date_shows_year_outside_recent_window() {

@@ -3636,6 +3636,57 @@ fn find_ls_shows_allocated_blocks_and_link_target() {
 
 #[test]
 #[cfg(unix)]
+fn find_ls_escapes_unusual_file_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = Builder::new().prefix("find_ls_escape_").tempdir().unwrap();
+    let names: [(&[u8], &str); 4] = [
+        (b"sp ace", r"sp\ ace"),
+        (b"nl\nx", r"nl\nx"),
+        (b"quote\"back\\slash", r#"quote\"back\\slash"#),
+        (b"bad\xffname", r"bad\377name"),
+    ];
+    for (name, _) in names {
+        File::create(temp_dir.path().join(OsStr::from_bytes(name))).unwrap();
+    }
+    symlink("target name", temp_dir.path().join("link")).unwrap();
+
+    let result = ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mindepth", "1", "-maxdepth", "1", "-ls"])
+        .succeeds();
+    result.no_stderr();
+    let output = result.stdout_str().to_owned();
+    for (_, expected) in names {
+        assert!(
+            output.contains(&format!("/{expected}\n")),
+            "missing {expected:?} in {output:?}"
+        );
+    }
+    assert!(
+        output.contains("link -> target\\ name\n"),
+        "symlink target not escaped in {output:?}"
+    );
+    assert!(
+        !output.contains('\u{fffd}'),
+        "lossy replacement in {output:?}"
+    );
+
+    let list_file = temp_dir.path().join("fls.out");
+    let spaced = temp_dir.path().join("sp ace");
+    ucmd()
+        .arg(&spaced)
+        .args(&["-fls", list_file.to_str().unwrap()])
+        .succeeds()
+        .no_stderr();
+    assert!(fs::read_to_string(&list_file)
+        .unwrap()
+        .ends_with("sp\\ ace\n"));
+}
+
+#[test]
+#[cfg(unix)]
 fn find_ls_inode_column_is_right_aligned() {
     use std::os::unix::fs::MetadataExt;
 
