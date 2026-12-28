@@ -6,7 +6,10 @@
 
 use std::{borrow::Cow, error::Error, fmt, str::FromStr, sync::LazyLock};
 
-use onig::{Regex, RegexOptions, Syntax, SyntaxBehavior, SyntaxOperator};
+use onig::{
+    EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator,
+};
+use uucore::i18n::{get_ctype_encoding, UEncoding};
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -218,8 +221,13 @@ impl RegexType {
         }
     }
 
-    /// Compile `pattern` using this regex type and case sensitivity.
-    pub fn compile(self, pattern: &str, ignore_case: bool) -> Result<Regex, onig::Error> {
+    /// Compile `pattern` using this regex type, case sensitivity, and encoding.
+    pub fn compile_with_encoding(
+        self,
+        pattern: &str,
+        ignore_case: bool,
+        encoding: UEncoding,
+    ) -> Result<Regex, onig::Error> {
         let pattern = match self {
             Self::Grep => rewrite_newline_alt(pattern, true),
             Self::PosixEgrep => rewrite_newline_alt(pattern, false),
@@ -236,7 +244,21 @@ impl RegexType {
         if self != Self::Emacs {
             options |= RegexOptions::REGEX_OPTION_MULTILINE;
         }
-        Regex::with_options(&pattern, options, self.syntax())
+        let syntax = self.syntax();
+        match encoding {
+            UEncoding::Utf8 => Regex::with_options(&pattern, options, syntax),
+            // Every byte is a character in the C locale.
+            UEncoding::Ascii => Regex::with_options_and_encoding(
+                EncodedBytes::ascii(pattern.as_bytes()),
+                options,
+                syntax,
+            ),
+        }
+    }
+
+    /// Compile `pattern` as UTF-8 using this regex type and case sensitivity.
+    pub fn compile(self, pattern: &str, ignore_case: bool) -> Result<Regex, onig::Error> {
+        self.compile_with_encoding(pattern, ignore_case, UEncoding::Utf8)
     }
 }
 
@@ -263,6 +285,7 @@ impl FromStr for RegexType {
 
 pub struct RegexMatcher {
     regex: Regex,
+    encoding: UEncoding,
 }
 
 impl RegexMatcher {
@@ -271,15 +294,27 @@ impl RegexMatcher {
         pattern: &str,
         ignore_case: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let regex = regex_type.compile(pattern, ignore_case)?;
-        Ok(Self { regex })
+        let encoding = get_ctype_encoding();
+        let regex = regex_type.compile_with_encoding(pattern, ignore_case, encoding)?;
+        Ok(Self { regex, encoding })
     }
 }
 
 impl Matcher for RegexMatcher {
     fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        self.regex
-            .is_match(file_info.path().to_string_lossy().as_ref())
+        let path = file_info.path();
+        match self.encoding {
+            UEncoding::Utf8 => self.regex.is_match(path.to_string_lossy().as_ref()),
+            UEncoding::Ascii => {
+                let bytes = uucore::os_str_as_bytes_lossy(path.as_os_str());
+                self.regex.match_with_encoding(
+                    EncodedBytes::ascii(&bytes),
+                    0,
+                    SearchOptions::SEARCH_OPTION_WHOLE_STRING,
+                    None,
+                ) == Some(bytes.len())
+            }
+        }
     }
 }
 
