@@ -136,95 +136,80 @@ fn xargs_null_conflict() {
         .stdout_only("ab c\nd\tef\n");
 }
 
-#[test]
-fn xargs_delimiter_empty_items() {
-    let commandline = path_to_testing_commandline();
-    for (option, input) in [("-0", "a\0\0b\0"), ("-d,", "a,,b,"), ("-d\\n", "a\n\nb")] {
-        ucmd()
-            .args(&[option, &commandline, "-", "--no_print_cwd"])
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only("args=\n--no_print_cwd\na\n\nb\n");
-    }
-
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["a\n\nb\n"])]
+#[case::comma(&["-d,"], "a,,b,", &["a\n\nb\n"])]
+#[case::newline(&["-d\\n"], "a\n\nb", &["a\n\nb\n"])]
+#[case::leading_and_trailing(&["-0"], "\0a\0\0", &["\na\n\n"])]
+#[case::no_run_if_empty(&["-0", "-r"], "\0", &["\n"])]
+#[case::max_args(&["-0", "-n2"], "a\0\0b\0", &["a\n\n", "b\n"])]
+#[case::max_lines_comma(&["-d,", "-L2"], "a,,b,", &["a\n\n", "b\n"])]
+#[case::max_lines_newline(&["-d\\n", "-L2"], "a\n\nb\n", &["a\n\n", "b\n"])]
+fn xargs_delimiter_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_batches: &[&str],
+) {
+    let expected: String = expected_batches
+        .iter()
+        .map(|batch| ["args=\n--no_print_cwd\n", batch].concat())
+        .collect();
     ucmd()
-        .args(&["-0", &commandline, "-", "--no_print_cwd"])
-        .pipe_in("\0a\0\0")
+        .args(options)
+        .args(&[
+            path_to_testing_commandline().as_str(),
+            "-",
+            "--no_print_cwd",
+        ])
+        .pipe_in(input)
         .succeeds()
-        .stdout_only("args=\n--no_print_cwd\n\na\n\n");
-
-    // An empty argument counts for -r, -n and -I like any other.
-    ucmd()
-        .args(&["-0", "-r", &commandline, "-", "--no_print_cwd"])
-        .pipe_in("\0")
-        .succeeds()
-        .stdout_only("args=\n--no_print_cwd\n\n");
-
-    ucmd()
-        .args(&["-0", "-n2", &commandline, "-", "--no_print_cwd"])
-        .pipe_in("a\0\0b\0")
-        .succeeds()
-        .stdout_only("args=\n--no_print_cwd\na\n\nargs=\n--no_print_cwd\nb\n");
-
-    ucmd()
-        .args(&["-0", "-I{}", &commandline, "-", "--no_print_cwd", "x{}y"])
-        .pipe_in("a\0\0b\0")
-        .succeeds()
-        .stdout_only(
-            "args=\n--no_print_cwd\nxay\n\
-            args=\n--no_print_cwd\nxy\n\
-            args=\n--no_print_cwd\nxby\n",
-        );
-
-    // Without -0 or -d, -I reads lines and skips empty ones.
-    ucmd()
-        .args(&["-I{}", &commandline, "-", "--no_print_cwd", "x{}y"])
-        .pipe_in("a\n\nb\n")
-        .succeeds()
-        .stdout_only("args=\n--no_print_cwd\nxay\nargs=\n--no_print_cwd\nxby\n");
+        .stdout_only(expected);
 }
 
-#[test]
-fn xargs_explicit_delimiter_replace_empty_items() {
-    let commandline = path_to_testing_commandline();
-    for (option, input) in [("-d,", "a,,b,"), ("-d\\n", "a\n\nb\n")] {
-        ucmd()
-            .args(&[option, "-I{}", &commandline, "-", "--no_print_cwd", "x{}y"])
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only(
-                "args=\n--no_print_cwd\nxay\n\
-                args=\n--no_print_cwd\nxy\n\
-                args=\n--no_print_cwd\nxby\n",
-            );
-    }
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["xay", "xy", "xby"])]
+#[case::comma(&["-d,"], "a,,b,", &["xay", "xy", "xby"])]
+#[case::newline(&["-d\\n"], "a\n\nb\n", &["xay", "xy", "xby"])]
+// Without -0 or -d, -I reads lines and skips empty ones.
+#[case::no_delimiter(&[], "a\n\nb\n", &["xay", "xby"])]
+fn xargs_replace_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_args: &[&str],
+) {
+    let expected: String = expected_args
+        .iter()
+        .map(|arg| ["args=\n--no_print_cwd\n", arg, "\n"].concat())
+        .collect();
+    ucmd()
+        .args(options)
+        .args(&["-I{}", &path_to_testing_commandline()])
+        .args(&["-", "--no_print_cwd", "x{}y"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
-#[test]
-fn xargs_explicit_delimiter_line_limit_empty_items() {
-    let commandline = path_to_testing_commandline();
-    for (option, input) in [("-d,", "a,,b,"), ("-d\\n", "a\n\nb\n")] {
-        ucmd()
-            .args(&[option, "-L2", &commandline, "-", "--no_print_cwd"])
-            .pipe_in(input)
-            .succeeds()
-            .stdout_only("args=\n--no_print_cwd\na\n\nargs=\n--no_print_cwd\nb\n");
-    }
-}
-
-#[test]
+// echo plus its terminator takes five bytes; the empty argument takes one.
 #[cfg(unix)]
-fn xargs_explicit_delimiter_size_limit_empty_items() {
-    // echo plus its terminator takes five bytes; the empty argument takes one.
-    for (option, input) in [("-d,", "a,,b,"), ("-d\\n", "a\n\nb\n")] {
-        for (limit, expected) in [("8", "a \nb\n"), ("9", "a \nb\n"), ("10", "a  b\n")] {
-            ucmd()
-                .args(&[option, "-s", limit])
-                .pipe_in(input)
-                .succeeds()
-                .stdout_only(expected);
-        }
-    }
+#[rstest::rstest]
+#[case::comma_8("-d,", "8", "a,,b,", "a \nb\n")]
+#[case::comma_9("-d,", "9", "a,,b,", "a \nb\n")]
+#[case::comma_10("-d,", "10", "a,,b,", "a  b\n")]
+#[case::newline_8("-d\\n", "8", "a\n\nb\n", "a \nb\n")]
+#[case::newline_9("-d\\n", "9", "a\n\nb\n", "a \nb\n")]
+#[case::newline_10("-d\\n", "10", "a\n\nb\n", "a  b\n")]
+fn xargs_explicit_delimiter_size_limit_empty_items(
+    #[case] option: &str,
+    #[case] limit: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    ucmd()
+        .args(&[option, "-s", limit])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
 }
 
 #[test]
