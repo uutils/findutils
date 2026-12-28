@@ -1509,3 +1509,36 @@ fn xargs_without_max_procs_is_killed_by_sigusr() {
         assert_eq!(status.signal(), Some(signal as i32));
     }
 }
+
+#[test]
+fn xargs_cuts_arguments_at_nul() {
+    // The warning is only given once.
+    const WARNING: &str = "xargs: WARNING: a NUL character occurred in the input.  \
+        It cannot be passed through in the argument list.  \
+        Did you mean to use the --null option?\n";
+
+    for (args, input, expected) in [
+        (&["-n1"][..], "a\0b c\0d\n", "a\nc\n"),
+        (&["-n1"], "\0a b\n", "\nb\n"),
+        (&["-n1"], "'a\0b' c\\\0d\n", "a\nc\n"),
+        (&["-L1"], "a\0b\nc", "a\nc\n"),
+        (&["-I{}", "echo", "{}"], "a\0b\nc d\n", "a\nc d\n"),
+        (&["-E", "end"], "a end\0b c\n", "a\n"),
+    ] {
+        ucmd()
+            .args(args)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(expected)
+            .stderr_is(WARNING);
+    }
+}
+
+#[test]
+fn xargs_cuts_delimited_arguments_at_nul_silently() {
+    ucmd()
+        .args(&["-d,", "-n1"])
+        .pipe_in("a\0b,c")
+        .succeeds()
+        .stdout_only("a\nc\n");
+}
