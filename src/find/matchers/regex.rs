@@ -94,7 +94,8 @@ impl RegexType {
     ) -> Result<Regex, Box<dyn Error>> {
         let (pattern, options) = if ignore_case {
             // GNU find never matches a lower case letter that is escaped then, but Oniguruma does.
-            // Skip bracket expressions, where a backslash is an ordinary character.
+            // \b, \s and \w are left alone because they are operators. Skip bracket expressions,
+            // where a backslash is an ordinary character.
             let escapes = regex::Regex::new(
                 r"(?s)\[\^?\]?(?:\[:[a-z]+:\]|[^\]])*(?:\]|$)|\\([ac-rt-vx-z])|\\.",
             )?;
