@@ -71,17 +71,11 @@ pub struct Ls {
     stdout_errors: StdoutErrors,
 }
 
-/// Print GNU find's one-line diagnostic for an entry whose stat failed and
-/// record the failure in the exit status; the walk carries on with the next
-/// entry, the way GNU find does. `WalkEntry::metadata()` wraps the stat error
-/// in a `WalkError` that may not carry the entry's path, so the entry's own
-/// path is the fallback for the `'path'` part of the message. With
-/// `-ignore_readdir_race`, a vanished non-root entry is skipped silently,
-/// the way the delete matcher treats one.
-fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut MatcherIO) {
-    if e.is_not_found() && matcher_io.ignore_readdir_race() && file_info.depth() > 0 {
-        return;
-    }
+/// Print GNU find's one-line diagnostic for an entry whose stat failed.
+/// `WalkEntry::metadata()` wraps the stat error in a `WalkError` that may not
+/// carry the entry's path, so the entry's own path is the fallback for the
+/// `'path'` part of the message.
+pub(super) fn print_stat_failure(e: &WalkError, file_info: &WalkEntry) {
     let message = uucore::error::strip_errno(&std::io::Error::from(e));
     let path = e.path().unwrap_or_else(|| file_info.path());
     writeln!(
@@ -91,6 +85,21 @@ fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut Ma
         path.display()
     )
     .unwrap();
+}
+
+/// Print the diagnostic for an entry whose stat failed and record the failure
+/// in the exit status; the walk carries on with the next entry, the way GNU
+/// find does. With `-ignore_readdir_race`, a vanished non-root entry is skipped
+/// silently, the way the delete matcher treats one.
+pub(super) fn report_stat_failure(
+    e: &WalkError,
+    file_info: &WalkEntry,
+    matcher_io: &mut MatcherIO,
+) {
+    if e.is_not_found() && matcher_io.ignore_readdir_race() && file_info.depth() > 0 {
+        return;
+    }
+    print_stat_failure(e, file_info);
     matcher_io.set_exit_code(1);
 }
 

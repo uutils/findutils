@@ -4,6 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
+use super::ls::report_stat_failure;
 use super::{FileType, Follow, Matcher, MatcherIO, WalkEntry};
 use std::collections::HashSet;
 use std::error::Error;
@@ -78,24 +79,21 @@ impl XtypeMatcher {
     }
 }
 impl Matcher for XtypeMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         let follow = if file_info.follow() {
             Follow::Never
         } else {
             Follow::Always
         };
 
-        let file_type = follow
-            .metadata(file_info)
-            .map(|m| m.file_type().into())
-            .or_else(|e| {
-                if e.is_loop() {
-                    Ok(FileType::Symlink)
-                } else {
-                    Err(e)
-                }
-            })
-            .unwrap_or(FileType::Unknown);
+        let file_type = match follow.metadata(file_info) {
+            Ok(metadata) => metadata.file_type().into(),
+            Err(e) if e.is_loop() => FileType::Symlink,
+            Err(e) => {
+                report_stat_failure(&e, file_info, matcher_io);
+                return false;
+            }
+        };
 
         self.file_type.contains(&file_type)
     }
