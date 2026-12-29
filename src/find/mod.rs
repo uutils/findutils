@@ -280,6 +280,22 @@ const DEBUG_FLAGS: &[(&str, &str)] = &[
     ("help", "Explain the various -D options"),
 ];
 
+/// Parse a pre-path `-H`/`-L`/`-P` flag cluster (such as `-H`, `-HL`, or
+/// `-HLP`), returning the symlink-following mode of the last flag.
+fn parse_follow_flags(arg: &str) -> Option<Follow> {
+    let flags = arg.strip_prefix('-')?;
+    let mut follow = None;
+    for flag in flags.bytes() {
+        follow = Some(match flag {
+            b'H' => Follow::Roots,
+            b'L' => Follow::Always,
+            b'P' => Follow::Never,
+            _ => return None,
+        });
+    }
+    follow
+}
+
 /// Function to generate a `ParsedInfo` from the strings supplied on the command-line.
 fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     let mut paths = vec![];
@@ -330,15 +346,18 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                     });
                 }
             }
-            "-H" => config.follow = Follow::Roots,
-            "-L" => config.follow = Follow::Always,
-            "-P" => config.follow = Follow::Never,
             "--" => {
                 // End of flags
                 i += 1;
                 break;
             }
-            _ => break,
+            arg => {
+                if let Some(follow) = parse_follow_flags(arg) {
+                    config.follow = follow;
+                } else {
+                    break;
+                }
+            }
         }
 
         i += 1;
@@ -1022,6 +1041,36 @@ mod tests {
         super::parse_args(&["--", "-P"])
             .err()
             .expect("parsing should fail");
+    }
+
+    #[rstest::rstest]
+    #[case(&["-HL"], Follow::Always, &["."])]
+    #[case(&["-LH"], Follow::Roots, &["."])]
+    #[case(&["-HLP"], Follow::Never, &["."])]
+    #[case(&["-PHL"], Follow::Always, &["."])]
+    #[case(&["-PLH"], Follow::Roots, &["."])]
+    #[case(&["-HH"], Follow::Roots, &["."])]
+    #[case(&["-HL", "-P"], Follow::Never, &["."])]
+    #[case(&["-P", "-HL"], Follow::Always, &["."])]
+    #[case(&["-O2", "-HL", "--", "dir"], Follow::Always, &["dir"])]
+    fn parse_combined_follow_flags(
+        #[case] args: &[&str],
+        #[case] expected_follow: Follow,
+        #[case] expected_paths: &[&str],
+    ) {
+        let parsed_info = super::parse_args(args).expect("parsing should succeed");
+        assert_eq!(parsed_info.config.follow, expected_follow);
+        assert_eq!(parsed_info.paths, expected_paths);
+    }
+
+    #[rstest::rstest]
+    #[case(&["-HLX"], "-HLX")]
+    #[case(&["--", "-HL"], "-HL")]
+    #[case(&[".", "-HL"], "-HL")]
+    #[case(&["-H", "-LX"], "-LX")]
+    fn parse_invalid_combined_follow_flags(#[case] args: &[&str], #[case] bad: &str) {
+        let err = super::parse_args(args).err().expect("parsing should fail");
+        assert_eq!(err.to_string(), format!("unknown predicate `{bad}'"));
     }
 
     #[test]
