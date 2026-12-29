@@ -262,16 +262,6 @@ impl RegexType {
     }
 }
 
-impl fmt::Display for RegexType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = Self::ENTRIES
-            .iter()
-            .find_map(|&(name, ty)| (ty == *self).then_some(name))
-            .expect("every RegexType variant is listed in ENTRIES");
-        f.write_str(name)
-    }
-}
-
 impl FromStr for RegexType {
     type Err = ParseRegexTypeError;
 
@@ -431,24 +421,17 @@ mod tests {
 
     #[test]
     fn all_gnu_regextype_names_parse() {
-        for name in RegexType::names() {
-            let ty = RegexType::from_str(name)
-                .unwrap_or_else(|e| panic!("expected {name:?} to parse: {e}"));
-            assert_eq!(RegexType::from_str(&ty.to_string()).unwrap(), ty);
+        for &(name, expected) in RegexType::ENTRIES {
+            assert_eq!(RegexType::from_str(name).unwrap(), expected);
         }
         assert_eq!(RegexType::default(), RegexType::FindutilsDefault);
-        assert_eq!(
-            RegexType::from_str("findutils-default").unwrap(),
-            RegexType::FindutilsDefault
-        );
-        assert_eq!(RegexType::from_str("ed").unwrap(), RegexType::PosixBasic);
-        assert_eq!(RegexType::from_str("sed").unwrap(), RegexType::PosixBasic);
-        assert_eq!(RegexType::from_str("egrep").unwrap(), RegexType::PosixEgrep);
-        assert_eq!(RegexType::PosixBasic.to_string(), "posix-basic");
-        assert_eq!(RegexType::PosixEgrep.to_string(), "posix-egrep");
         let err = RegexType::from_str("bogus").unwrap_err().to_string();
         assert!(err.contains("'posix-minimal-basic'"), "{err}");
         assert!(err.contains("'gnu-awk'"), "{err}");
+    }
+
+    fn matches(ty: RegexType, pattern: &str, ignore_case: bool, text: &str) -> bool {
+        ty.compile(pattern, ignore_case).unwrap().is_match(text)
     }
 
     #[test]
@@ -457,177 +440,122 @@ mod tests {
         let basic_pat = r".*/./\(m\|n\)";
         let ext_pat = r".*/./(m|n)";
 
-        assert!(!RegexType::Emacs
-            .compile(basic_pat, false)
-            .unwrap()
-            .is_match(newline_path));
-        assert!(RegexType::FindutilsDefault
-            .compile(basic_pat, false)
-            .unwrap()
-            .is_match(newline_path));
-        assert!(RegexType::FindutilsDefault
-            .compile(r".*/./\(M\|N\)", true)
-            .unwrap()
-            .is_match(newline_path));
-        assert!(RegexType::Grep
-            .compile(basic_pat, false)
-            .unwrap()
-            .is_match(newline_path));
-        assert!(RegexType::PosixBasic
-            .compile(".*/./n", false)
-            .unwrap()
-            .is_match(newline_path));
-        assert!(RegexType::PosixMinimalBasic
-            .compile(".*/./n", false)
-            .unwrap()
-            .is_match(newline_path));
-        for ty in [
-            RegexType::PosixExtended,
-            RegexType::PosixEgrep,
-            RegexType::Awk,
-            RegexType::PosixAwk,
-            RegexType::GnuAwk,
-        ] {
-            assert!(
-                ty.compile(ext_pat, false).unwrap().is_match(newline_path),
-                "expected {ty} `.` to match newline"
+        let cases = [
+            (RegexType::Emacs, basic_pat, false, false),
+            (RegexType::FindutilsDefault, basic_pat, false, true),
+            (RegexType::FindutilsDefault, r".*/./\(M\|N\)", true, true),
+            (RegexType::Grep, basic_pat, false, true),
+            (RegexType::PosixBasic, ".*/./n", false, true),
+            (RegexType::PosixMinimalBasic, ".*/./n", false, true),
+            (RegexType::PosixExtended, ext_pat, false, true),
+            (RegexType::PosixEgrep, ext_pat, false, true),
+            (RegexType::Awk, ext_pat, false, true),
+            (RegexType::PosixAwk, ext_pat, false, true),
+            (RegexType::GnuAwk, ext_pat, false, true),
+        ];
+        for (ty, pat, ignore_case, expected) in cases {
+            assert_eq!(
+                matches(ty, pat, ignore_case, newline_path),
+                expected,
+                "{ty:?} pattern {pat:?}"
             );
         }
     }
 
     #[test]
     fn posix_minimal_basic_disables_escaped_plus_qmark_and_alt() {
-        assert!(RegexType::PosixMinimalBasic
-            .compile(r"ab\{2\}", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(!RegexType::PosixMinimalBasic
-            .compile(r"ab\+", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::PosixMinimalBasic
-            .compile(r"a\+b", false)
-            .unwrap()
-            .is_match("a+b"));
-        assert!(!RegexType::PosixMinimalBasic
-            .compile(r"abb\?", false)
-            .unwrap()
-            .is_match("ab"));
-        assert!(!RegexType::PosixMinimalBasic
-            .compile(r"ab\|ac", false)
-            .unwrap()
-            .is_match("ac"));
+        for (pat, text, expected) in [
+            (r"ab\{2\}", "abb", true),
+            (r"ab\+", "abb", false),
+            (r"a\+b", "a+b", true),
+            (r"abb\?", "ab", false),
+            (r"ab\|ac", "ac", false),
+        ] {
+            assert_eq!(
+                matches(RegexType::PosixMinimalBasic, pat, false, text),
+                expected,
+                "pattern {pat:?} on {text:?}"
+            );
+        }
     }
 
     #[test]
     fn awk_posix_awk_and_gnu_awk_syntax_differences() {
-        // Traditional `awk`: no `{m,n}` intervals, no `\1` backrefs, no `\w`, escapes inside `[...]`.
-        assert!(RegexType::Awk
-            .compile("ab+", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(!RegexType::Awk
-            .compile("ab{2}", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::Awk
-            .compile("a{2}b", false)
-            .unwrap()
-            .is_match("a{2}b"));
-        assert!(!RegexType::Awk
-            .compile(r"a(b)\1", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::Awk
-            .compile(r"a[\]]b", false)
-            .unwrap()
-            .is_match("a]b"));
-        assert!(!RegexType::Awk
-            .compile(r"a\wb", false)
-            .unwrap()
-            .is_match("a1b"));
-
-        // `posix-awk`: `{m,n}` intervals and `\1` backrefs enabled, escapes inside `[...]`, no `\w`.
-        assert!(RegexType::PosixAwk
-            .compile("ab{2}", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::PosixAwk
-            .compile(r"a(b)\1", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::PosixAwk
-            .compile(r"a[\]]b", false)
-            .unwrap()
-            .is_match("a]b"));
-        assert!(!RegexType::PosixAwk
-            .compile(r"a\wb", false)
-            .unwrap()
-            .is_match("a1b"));
-
-        // `gnu-awk`: `posix-awk` plus GNU word/whitespace escapes.
-        assert!(RegexType::GnuAwk
-            .compile("ab{2}", false)
-            .unwrap()
-            .is_match("abb"));
-        assert!(RegexType::GnuAwk
-            .compile(r"a\wb", false)
-            .unwrap()
-            .is_match("a1b"));
-        assert!(RegexType::GnuAwk
-            .compile(r"a\sb", false)
-            .unwrap()
-            .is_match("a b"));
-        assert!(RegexType::GnuAwk
-            .compile(r"a[\]]b", false)
-            .unwrap()
-            .is_match("a]b"));
+        let cases = [
+            // Traditional `awk`: no `{m,n}` intervals, no `\1` backrefs, no `\w`, escapes inside `[...]`.
+            (RegexType::Awk, "ab+", "abb", true),
+            (RegexType::Awk, "ab{2}", "abb", false),
+            (RegexType::Awk, "a{2}b", "a{2}b", true),
+            (RegexType::Awk, r"a(b)\1", "abb", false),
+            (RegexType::Awk, r"a[\]]b", "a]b", true),
+            (RegexType::Awk, r"a\wb", "a1b", false),
+            // `posix-awk`: `{m,n}` intervals and `\1` backrefs enabled, escapes inside `[...]`, no `\w`.
+            (RegexType::PosixAwk, "ab{2}", "abb", true),
+            (RegexType::PosixAwk, r"a(b)\1", "abb", true),
+            (RegexType::PosixAwk, r"a[\]]b", "a]b", true),
+            (RegexType::PosixAwk, r"a\wb", "a1b", false),
+            // `gnu-awk`: `posix-awk` plus GNU word/whitespace escapes.
+            (RegexType::GnuAwk, "ab{2}", "abb", true),
+            (RegexType::GnuAwk, r"a\wb", "a1b", true),
+            (RegexType::GnuAwk, r"a\sb", "a b", true),
+            (RegexType::GnuAwk, r"a[\]]b", "a]b", true),
+        ];
+        for (ty, pat, text, expected) in cases {
+            assert_eq!(
+                matches(ty, pat, false, text),
+                expected,
+                "{ty:?} pattern {pat:?} on {text:?}"
+            );
+        }
     }
 
     #[test]
     fn egrep_and_grep_newline_alternation() {
-        let egrep_re = RegexType::PosixEgrep.compile("ab\nac", false).unwrap();
-        assert!(egrep_re.is_match("ab"));
-        assert!(egrep_re.is_match("ac"));
-        assert!(!egrep_re.is_match("ad"));
-
-        let egrep_group = RegexType::PosixEgrep.compile("a(b\nc)", false).unwrap();
-        assert!(egrep_group.is_match("ab"));
-        assert!(egrep_group.is_match("ac"));
-
-        let grep_re = RegexType::Grep.compile("ab\nac", false).unwrap();
-        assert!(grep_re.is_match("ab"));
-        assert!(grep_re.is_match("ac"));
-
-        // A newline inside a bracket expression stays literal instead of becoming `|`.
-        let bracket = RegexType::PosixEgrep.compile("a[\n]b", false).unwrap();
-        assert!(bracket.is_match("a\nb"));
-        assert!(!bracket.is_match("a|b"));
-
-        // Bracket expressions with POSIX classes, negated leading `]`, and escapes.
-        let posix_class = RegexType::PosixEgrep
-            .compile("[[:digit:]\n]x\n[[:alpha:]]y", false)
-            .unwrap();
-        assert!(posix_class.is_match("5x"));
-        assert!(posix_class.is_match("\nx"));
-        assert!(posix_class.is_match("ay"));
-
-        let negated_bracket = RegexType::PosixEgrep.compile("[^]x\n]a\nz", false).unwrap();
-        assert!(negated_bracket.is_match("ba"));
-        assert!(!negated_bracket.is_match("\na"));
-        assert!(negated_bracket.is_match("z"));
-
-        let escaped = RegexType::PosixEgrep
-            .compile("a\\.b\nc\\\\d", false)
-            .unwrap();
-        assert!(escaped.is_match("a.b"));
-        assert!(escaped.is_match(r"c\d"));
-
-        // Invalid `{` is literal in `egrep`/`posix-egrep`.
-        assert!(RegexType::PosixEgrep
-            .compile("a{b", false)
-            .unwrap()
-            .is_match("a{b"));
+        let cases = [
+            (RegexType::PosixEgrep, "ab\nac", "ab", true),
+            (RegexType::PosixEgrep, "ab\nac", "ac", true),
+            (RegexType::PosixEgrep, "ab\nac", "ad", false),
+            (RegexType::PosixEgrep, "a(b\nc)", "ab", true),
+            (RegexType::PosixEgrep, "a(b\nc)", "ac", true),
+            (RegexType::Grep, "ab\nac", "ab", true),
+            (RegexType::Grep, "ab\nac", "ac", true),
+            // A newline inside a bracket expression stays literal instead of becoming `|`.
+            (RegexType::PosixEgrep, "a[\n]b", "a\nb", true),
+            (RegexType::PosixEgrep, "a[\n]b", "a|b", false),
+            // Bracket expressions with POSIX classes, negated leading `]`, and escapes.
+            (
+                RegexType::PosixEgrep,
+                "[[:digit:]\n]x\n[[:alpha:]]y",
+                "5x",
+                true,
+            ),
+            (
+                RegexType::PosixEgrep,
+                "[[:digit:]\n]x\n[[:alpha:]]y",
+                "\nx",
+                true,
+            ),
+            (
+                RegexType::PosixEgrep,
+                "[[:digit:]\n]x\n[[:alpha:]]y",
+                "ay",
+                true,
+            ),
+            (RegexType::PosixEgrep, "[^]x\n]a\nz", "ba", true),
+            (RegexType::PosixEgrep, "[^]x\n]a\nz", "\na", false),
+            (RegexType::PosixEgrep, "[^]x\n]a\nz", "z", true),
+            (RegexType::PosixEgrep, "a\\.b\nc\\\\d", "a.b", true),
+            (RegexType::PosixEgrep, "a\\.b\nc\\\\d", r"c\d", true),
+            // Invalid `{` is literal in `egrep`/`posix-egrep`.
+            (RegexType::PosixEgrep, "a{b", "a{b", true),
+        ];
+        for (ty, pat, text, expected) in cases {
+            assert_eq!(
+                matches(ty, pat, false, text),
+                expected,
+                "{ty:?} pattern {pat:?} on {text:?}"
+            );
+        }
     }
 
     #[test]
