@@ -3084,6 +3084,9 @@ fn create_symlink_following_fixture(root: &Path) {
 #[case::physical(&["-P"], &[], &[], ["broken-link\ndir-link\nfile-link\n"; 2])]
 #[case::roots(&["-H"], &[], &[], ["broken-link\n", "broken-link\ndir-link\nfile-link\n"])]
 #[case::logical(&["-L"], &[], &[], ["broken-link\n"; 2])]
+#[case::combined_hl(&["-HL"], &[], &[], ["broken-link\n"; 2])]
+#[case::combined_lh(&["-LH"], &[], &[], ["broken-link\n", "broken-link\ndir-link\nfile-link\n"])]
+#[case::combined_hlp(&["-HLP"], &[], &[], ["broken-link\ndir-link\nfile-link\n"; 2])]
 #[case::follow(&[], &["-follow"], &[], ["broken-link\n"; 2])]
 #[case::trailing_follow(&[], &[], &["-follow"], ["broken-link\n"; 2])]
 fn find_lname_respects_symlink_following(
