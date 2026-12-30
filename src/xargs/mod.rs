@@ -112,7 +112,7 @@ trait CommandSizeLimiter {
         cursor: LimiterCursor<'_>,
     ) -> Result<Argument, ExhaustedCommandSpace>;
     /// Whether the command line holds everything a limit of -n or -L allows,
-    /// so the command had already been started.
+    /// so that the command is started without reading more input.
     fn is_complete(&self) -> bool {
         false
     }
@@ -1124,6 +1124,7 @@ struct CommandBatchIter<'a> {
     /// Taken when the input ends.
     current_builder: Option<CommandBuilder<'a>>,
     have_pending_command: bool,
+    have_yielded_command: bool,
     pending_error: Option<XargsError>,
     done: bool,
 }
@@ -1140,6 +1141,7 @@ impl<'a> CommandBatchIter<'a> {
             args,
             options,
             have_pending_command: false,
+            have_yielded_command: false,
             pending_error: None,
             done: false,
         })
@@ -1179,22 +1181,27 @@ impl<'a> Iterator for CommandBatchIter<'a> {
             return None;
         }
         loop {
+            if self.have_pending_command && self.current_builder().is_complete() {
+                self.have_pending_command = false;
+                self.have_yielded_command = true;
+                return CommandBuilder::new(self.builder_options)
+                    .map(|next_builder| self.current_builder.replace(next_builder))
+                    .transpose();
+            }
+
             let arg = match self.args.next() {
                 Ok(Some(arg)) => arg,
                 Ok(None) => {
-                    let run = !self.options.no_run_if_empty || self.have_pending_command;
+                    let run = self.have_pending_command
+                        || !(self.options.no_run_if_empty || self.have_yielded_command);
                     let last = self.current_builder.take().filter(|_| run);
                     return self.finish(last, None);
                 }
                 // An unmatched quote ends the input; the arguments already
                 // read are used up, and the half-read argument is dropped.
-                // With -x nothing starts after the bad quote, except a batch
-                // that is already complete: GNU starts a full batch as soon
-                // as it fills, before the quote.
+                // With -x nothing starts after the bad quote.
                 Err(e) if is_unterminated_quote(&e) => {
-                    let run = self.have_pending_command
-                        && (!self.options.exit_if_pass_char_limit
-                            || self.current_builder().is_complete());
+                    let run = self.have_pending_command && !self.options.exit_if_pass_char_limit;
                     let last = self.current_builder.take().filter(|_| run);
                     return self.finish(last, Some(e.into()));
                 }
