@@ -108,6 +108,18 @@ jobs:
       - run: |
           cargo clippy --all-targets -- -D warnings
 
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check all
+          arguments: --all-features
+
   wasm:
     name: cargo build (wasm32-wasip1)
     runs-on: ubuntu-latest
