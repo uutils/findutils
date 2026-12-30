@@ -2371,6 +2371,27 @@ fn find_mount_xdev() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn xdev_prune_of_a_mount_point_keeps_its_siblings() {
+    let list_root = |args: &[&str]| {
+        ucmd()
+            .args(&["/", "-maxdepth", "1", "-sorted", "-xdev"])
+            .args(args)
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_string()
+    };
+
+    let everything = list_root(&[]);
+    assert!(everything.contains("/proc\n"));
+    assert_eq!(
+        list_root(&["-path", "/proc", "-prune", "-o", "-print"]),
+        everything.replace("/proc\n", "")
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn mount_skips_mount_points_but_xdev_does_not() {
     // Assumes /proc is mounted, as on any usual Linux system.
     let find_proc = |args: &[&str]| {

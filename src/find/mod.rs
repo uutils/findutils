@@ -477,10 +477,14 @@ fn process_dir(
     }
 
     // Looked up here because -mindepth can hide the starting point's own entry.
-    let root_device = if config.skip_mount_points {
+    let root_device = if config.same_file_system {
         device(config.follow.root_metadata(dir).ok().as_ref())
     } else {
         None
+    };
+    let is_on_other_device = |entry: &WalkEntry| {
+        root_device.is_some()
+            && device(entry.metadata().ok()).is_some_and(|dev| Some(dev) != root_device)
     };
 
     let mut ret = 0;
@@ -523,10 +527,7 @@ fn process_dir(
             Ok(entry) if entry.depth() < config.min_depth => {}
             // Nothing to prune here: same_file_system already keeps WalkDir from
             // descending, so skip_current_dir would skip the rest of the parent.
-            Ok(entry)
-                if root_device.is_some()
-                    && device(entry.metadata().ok())
-                        .is_some_and(|dev| Some(dev) != root_device) => {}
+            Ok(entry) if config.skip_mount_points && is_on_other_device(&entry) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 
@@ -559,7 +560,10 @@ fn process_dir(
                 // -prune does nothing under -depth: the directory's contents
                 // have already been visited, and skipping now would skip the
                 // rest of its parent instead.
-                if matcher_io.should_skip_current_dir() && !config.depth_first {
+                if matcher_io.should_skip_current_dir()
+                    && !config.depth_first
+                    && !is_on_other_device(&entry)
+                {
                     it.entries.skip_current_dir();
                 }
             }
