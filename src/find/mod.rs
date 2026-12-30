@@ -742,7 +742,7 @@ Positional options:
  -ignore_readdir_race     Do not report files that vanish during the search
  -noignore_readdir_race   Report files that vanish during the search (default)
  -sorted                  Sort directory contents by name (non-standard)
- -regextype type          Set regex syntax (default: emacs)
+ -regextype type          Set regex syntax (default: findutils-default)
  -files0-from file        Read starting points from file, NUL-separated
  -warn / -nowarn          Turn warning messages on or off
 

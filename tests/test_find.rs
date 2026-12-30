@@ -1214,6 +1214,106 @@ fn regex_types() {
         .succeeds()
         .no_stderr()
         .stdout_contains("teeest");
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "findutils-default", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te+st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "posix-minimal-basic", "-regex"])
+        .arg(fix_up_regex_slashes(r".*/te\{1,3\}st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    for regextype in ["egrep", "posix-egrep", "posix-awk", "gnu-awk"] {
+        ucmd()
+            .arg(temp_dir_path)
+            .args(&["-regextype", regextype, "-regex"])
+            .arg(fix_up_regex_slashes(".*/te{1,3}st"))
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("teeest");
+    }
+
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "awk", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te+st"))
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("teeest");
+
+    // In `awk`, `{1,3}` is literal rather than an interval quantifier.
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "awk", "-regex"])
+        .arg(fix_up_regex_slashes(".*/te{1,3}st"))
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+
+    // In `posix-minimal-basic`, `\+` is literal `+`, not one-or-more.
+    ucmd()
+        .arg(temp_dir_path)
+        .args(&["-regextype", "posix-minimal-basic", "-regex"])
+        .arg(fix_up_regex_slashes(r".*/te\+st"))
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+
+    // `egrep` and `posix-egrep` treat newlines as alternation.
+    for regextype in ["egrep", "posix-egrep", "grep"] {
+        ucmd()
+            .arg(temp_dir_path)
+            .args(&["-regextype", regextype, "-regex"])
+            .arg(fix_up_regex_slashes(".*/nomatch\n.*/teeest"))
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("teeest");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn regex_default_matches_newline() {
+    let temp_dir = Builder::new().prefix("regex_newline").tempdir().unwrap();
+    let nl_dir = temp_dir.path().join("a\nb");
+    fs::create_dir(&nl_dir).unwrap();
+    File::create(nl_dir.join("n")).unwrap();
+
+    // Without `-regextype` (`findutils-default`), `.` matches `\n`.
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-regex", r".*/a.b/\(m\|n\)"])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("a\nb/n");
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&[
+            "-regextype",
+            "findutils-default",
+            "-regex",
+            r".*/a.b/\(m\|n\)",
+        ])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("a\nb/n");
+
+    // In `emacs`, `.` does not match `\n`.
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-regextype", "emacs", "-regex", r".*/a.b/\(m\|n\)"])
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
 }
 
 #[rstest::rstest]
