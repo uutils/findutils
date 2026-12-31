@@ -5,13 +5,13 @@
 // https://opensource.org/licenses/MIT.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     error::Error,
     ffi::{OsStr, OsString},
     fmt::Display,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    process::{ExitStatus, Stdio},
+    process::{Child, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -51,6 +51,7 @@ mod options {
     pub const MAX_PROCS: &str = "max-procs";
     pub const NO_RUN_IF_EMPTY: &str = "no-run-if-empty";
     pub const NULL: &str = "null";
+    pub const PROCESS_SLOT_VAR: &str = "process-slot-var";
     pub const REPLACE: &str = "replace";
     pub const REPLACE_I: &str = "replace-I";
     pub const VERBOSE: &str = "verbose";
@@ -64,6 +65,18 @@ fn format_command_line(command: &std::process::Command) -> String {
         .map(locale_aware_shell_escape)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Copies a command line into a command that also gets an environment
+/// variable, which `argmax::Command` has no way to set.
+fn with_variable(
+    command: &std::process::Command,
+    name: &str,
+    value: &str,
+) -> std::process::Command {
+    let mut copy = std::process::Command::new(command.get_program());
+    copy.args(command.get_args()).env(name, value);
+    copy
 }
 
 struct Options {
@@ -436,6 +449,8 @@ struct CommandBuilderOptions {
     limiters: LimiterCollection,
     verbose: bool,
     close_stdin: bool,
+    /// The environment variable that tells a command its slot number.
+    slot_var: Option<String>,
     replace: Option<String>,
     max_chars: usize,
 }
@@ -464,6 +479,7 @@ impl CommandBuilderOptions {
             limiters,
             verbose: false,
             close_stdin: false,
+            slot_var: None,
             replace,
             max_chars,
         })
@@ -517,6 +533,23 @@ impl CommandBuilderOptions {
         command.args(args);
         Ok(command)
     }
+
+    /// Runs `command` and waits for it, telling it its slot number if asked to.
+    fn run_command(
+        &self,
+        mut command: ExecCommand,
+        running: &RunningCommands,
+        slot: usize,
+    ) -> io::Result<ExitStatus> {
+        let Some(slot_var) = &self.slot_var else {
+            return running.status(|| command.spawn());
+        };
+        let mut command = with_variable(&command, slot_var, &slot.to_string());
+        if self.close_stdin {
+            command.stdin(Stdio::null());
+        }
+        running.status(|| command.spawn())
+    }
 }
 
 /// Counts the commands that are starting or running, so that a command that
@@ -536,19 +569,22 @@ struct RunningState {
     waiting: usize,
     /// Grows each time a command ends or gives up.
     ended: u64,
-    /// Slots taken under `-P`.
-    slots: usize,
+    /// Numbers of the slots taken under `-P`.
+    slots: BTreeSet<usize>,
     /// How many slots there are, changed by `SIGUSR1` and `SIGUSR2`.
     max_slots: usize,
 }
 
 /// A slot under `-P`, freed when dropped.
-struct Slot<'a>(&'a RunningCommands);
+struct Slot<'a> {
+    running: &'a RunningCommands,
+    number: usize,
+}
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.lock().slots -= 1;
-        self.0.changed.notify_all();
+        self.running.lock().slots.remove(&self.number);
+        self.running.changed.notify_all();
     }
 }
 
@@ -563,14 +599,24 @@ impl RunningCommands {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits until fewer than `max_slots` commands run, then takes a slot.
+    /// Waits until fewer than `max_slots` commands run, then takes the free
+    /// slot with the lowest number.
     fn acquire_slot(&self) -> Slot<'_> {
         let mut state = self.lock();
-        while state.slots >= state.max_slots {
+        while state.slots.len() >= state.max_slots {
             state = self.wait(state);
         }
-        state.slots += 1;
-        Slot(self)
+        let number = state
+            .slots
+            .iter()
+            .zip(0..)
+            .find_map(|(&taken, number)| (taken != number).then_some(number))
+            .unwrap_or(state.slots.len());
+        state.slots.insert(number);
+        Slot {
+            running: self,
+            number,
+        }
     }
 
     /// `SIGUSR1` allows one more command at once, `SIGUSR2` one less but never
@@ -586,8 +632,8 @@ impl RunningCommands {
         self.changed.notify_all();
     }
 
-    fn status(&self, command: &mut ExecCommand) -> io::Result<ExitStatus> {
-        self.run(|| command.spawn(), |mut child| child.wait())
+    fn status(&self, spawn: impl FnMut() -> io::Result<Child>) -> io::Result<ExitStatus> {
+        self.run(spawn, |mut child| child.wait())
     }
 
     fn run<C, R>(
@@ -687,7 +733,8 @@ impl CommandBuilder<'_> {
         self.limiters.is_complete()
     }
 
-    fn execute(self, running: &RunningCommands) -> Result<CommandResult, XargsError> {
+    /// Runs the command. `slot` is the number of its slot under `-P`.
+    fn execute(self, running: &RunningCommands, slot: usize) -> Result<CommandResult, XargsError> {
         let mut command = match self.command {
             Some(command) => command,
             None => self.options.command_for(self.replacement.as_deref())?,
@@ -701,7 +748,7 @@ impl CommandBuilder<'_> {
         }
 
         let result = match &self.options.action {
-            ExecAction::Command(_) => match running.status(&mut command) {
+            ExecAction::Command(_) => match self.options.run_command(command, running, slot) {
                 Ok(status) => {
                     if status.success() {
                         Ok(CommandResult::Success)
@@ -1245,11 +1292,12 @@ fn run_parallel_batch(
     builder: CommandBuilder<'_>,
     stop: &AtomicBool,
     running: &RunningCommands,
+    slot: &Slot<'_>,
 ) -> Result<CommandResult, XargsError> {
     if stop.load(Ordering::Relaxed) {
         return Ok(CommandResult::Success);
     }
-    let result = builder.execute(running);
+    let result = builder.execute(running, slot.number);
     if result.is_err() {
         stop.store(true, Ordering::Relaxed);
     }
@@ -1278,7 +1326,7 @@ fn process_input(
     let running = RunningCommands::default();
     let mut result = CommandResult::Success;
     for batch in batches {
-        result.combine(batch?.execute(&running)?);
+        result.combine(batch?.execute(&running, 0)?);
     }
     Ok(result)
 }
@@ -1381,7 +1429,9 @@ fn process_input_parallel(
                 let spawned =
                     std::thread::Builder::new().spawn_scoped(scope, move || {
                         match next_job.recv() {
-                            Ok((builder, _slot)) => run_parallel_batch(builder, stop, running),
+                            Ok((builder, slot)) => {
+                                run_parallel_batch(builder, stop, running, &slot)
+                            }
                             Err(_) => Ok(CommandResult::Success),
                         }
                     });
@@ -1446,6 +1496,17 @@ fn validate_positive_usize(s: &str) -> Result<usize, String> {
         Ok(v) if v > 0 => Ok(v),
         Ok(v) => Err(format!("Value must be > 0, not: {v}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Checks the name given to `--process-slot-var`.
+fn validate_variable_name(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        Err("the variable name must not be empty".to_owned())
+    } else if s.contains('=') {
+        Err("the variable name must not contain '='".to_owned())
+    } else {
+        Ok(s.to_owned())
     }
 }
 
@@ -1772,6 +1833,17 @@ fn xargs_command() -> clap::Command {
                 .action(ArgAction::SetTrue),
         )
         .arg(
+            Arg::new(options::PROCESS_SLOT_VAR)
+                .long(options::PROCESS_SLOT_VAR)
+                .allow_hyphen_values(true)
+                .value_name("name")
+                .help(
+                    "Set this environment variable in each command to a number that no \
+                    other running command has (0 up to one less than -P)",
+                )
+                .value_parser(validate_variable_name),
+        )
+        .arg(
             Arg::new(options::MAX_CHARS)
                 .short('s')
                 .long(options::MAX_CHARS)
@@ -1915,6 +1987,9 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
 
     builder_options.verbose = options.verbose;
     builder_options.close_stdin = options.arg_file.is_none();
+    builder_options.slot_var = matches
+        .get_one::<String>(options::PROCESS_SLOT_VAR)
+        .cloned();
 
     let args_file: Box<dyn Read + Send> = if let Some(path) = &options.arg_file {
         Box::new(
