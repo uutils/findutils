@@ -3880,6 +3880,20 @@ fn find_stops_when_stdout_pipe_is_closed(#[case] command: &[&str]) {
 
 #[test]
 #[cfg(unix)]
+fn find_stops_at_walk_error_when_stdout_pipe_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "missing1", "missing2"])
+        .set_stdout(writer)
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "{PROGRAM}: 'missing1': No such file or directory\n"
+        ));
+}
+
+#[test]
+#[cfg(unix)]
 fn find_runs_pending_batch_after_quit() {
     ucmd()
         .args(&["test_data/simple", "-maxdepth", "0", "-print"])
@@ -3892,6 +3906,7 @@ fn find_runs_pending_batch_after_quit() {
 #[case::exec(&["-name", "b", "-exec", "echo", "ran", ";"], "ran\n")]
 #[case::exec_plus(&["-name", "b", "-exec", "echo", "ran", "{}", "+"], "ran b\n")]
 #[case::delete(&["-name", "b", "-delete"], "Failed to delete")]
+#[case::printf(&["-printf", "%.3000000000p"], "find: 'standard output': Value too large")]
 #[case::ok(&["-ok", "echo", "{}", ";"], "< echo ... b > ? ")]
 #[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nError getting file size")]
 #[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: /dev/full: "))]

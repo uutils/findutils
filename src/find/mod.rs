@@ -640,25 +640,26 @@ fn process_dir(
                     && err.depth().is_some_and(|depth| depth > 0) => {}
             Err(err) => {
                 ret = 1;
-                // A failure shows up again on the next write or flush.
-                let _ = deps.get_output().borrow_mut().flush();
+                let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
                 let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
-                    Some(path) if err.is_cycle() => writeln!(
-                        &mut stderr(),
+                    Some(path) if err.is_cycle() => matcher_io.report(format_args!(
                         "{}: File system loop detected; the following directory is part of the cycle: '{}'",
                         program_name(),
                         path.display()
-                    ),
-                    Some(path) => writeln!(
-                        &mut stderr(),
+                    )),
+                    Some(path) => matcher_io.report(format_args!(
                         "{}: '{}': {message}",
                         program_name(),
                         path.display()
-                    ),
-                    None => writeln!(&mut stderr(), "{}: {message}", program_name()),
+                    )),
+                    None => matcher_io.report(format_args!("{}: {message}", program_name())),
                 }
-                .unwrap();
+                // Nobody reads the output anymore.
+                if matcher_io.should_quit() {
+                    *quit = true;
+                    break;
+                }
             }
             Ok(entry) if entry.depth() < config.min_depth => {}
             // Nothing to prune here: `Walk::read` already skipped the contents, so
