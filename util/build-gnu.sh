@@ -58,6 +58,12 @@ make check-TESTS VERSION="${VERSION}" $RUN_TEST || :
 make -C find/testsuite check || :
 make -C xargs/testsuite check || :
 
+# These skip themselves unless they are run as root.
+if test -z "$1" && test "${RUN_ROOT_TESTS}" = yes; then
+    sudo make check-TESTS VERSION="${VERSION}" \
+        TESTS="tests/find/mount-vs-xdev-bind.sh tests/find/mount-vs-xdev-other-fs.sh" || :
+fi
+
 # Build a per-test JSON summary (name + status for every test) used by
 # compare_test_results.py to detect per-test improvements/regressions.
 RESULT_JSON="${RESULT_JSON:-../findutils-gnu-full-result.json}"
