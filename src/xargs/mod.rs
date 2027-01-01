@@ -1887,6 +1887,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
     let options = Options {
         arg_file: matches
             .get_one::<String>(options::ARG_FILE)
+            .filter(|path| path.as_str() != "-")
             .map(std::borrow::ToOwned::to_owned),
         delimiter: matches.get_one::<u8>(options::DELIMITER).copied(),
         exit_if_pass_char_limit: matches.get_flag(options::EXIT),
