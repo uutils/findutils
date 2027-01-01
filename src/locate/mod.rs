@@ -136,7 +136,7 @@ impl Statistics {
         if let Ok(metadata) = fs::metadata(&dbreader.path) {
             if let Ok(time) = metadata.modified() {
                 jiff::Timestamp::try_from(time).ok().map_or(Ok(()), |ts| {
-                    let time = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
+                    let time = ts.to_zoned_datetime(crate::local_time_zone());
                     writeln!(
                         out,
                         "Database was last modified at {}",

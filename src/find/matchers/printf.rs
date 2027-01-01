@@ -63,8 +63,8 @@ impl TimeFormat {
             }
             Self::Literal(text) => text.clone(),
             Self::Strftime(format) => {
-                let zoned = jiff::Timestamp::try_from(time)?
-                    .to_zoned_datetime(jiff::tz::TimeZone::system());
+                let zoned =
+                    jiff::Timestamp::try_from(time)?.to_zoned_datetime(crate::local_time_zone());
                 let config = jiff::fmt::strtime::Config::new()
                     .custom(jiff::fmt::strtime::PosixCustom::new());
                 jiff::fmt::strtime::BrokenDownTime::from(&zoned)

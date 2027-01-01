@@ -21,7 +21,7 @@ fn get_time(matcher_io: &mut MatcherIO, today_start: bool) -> SystemTime {
         jiff::Timestamp::try_from(now)
             .ok()
             .and_then(|ts| {
-                ts.to_zoned_datetime(jiff::tz::TimeZone::system())
+                ts.to_zoned_datetime(crate::local_time_zone())
                     .start_of_day()
                     .ok()
             })
@@ -375,7 +375,7 @@ pub struct FileAgeRangeMatcher {
 /// Like GNU find, this ignores a change of the clocks later today.
 fn end_of_today(now: SystemTime) -> SystemTime {
     jiff::Timestamp::try_from(now).map_or(now, |ts| {
-        let local = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
+        let local = ts.to_zoned_datetime(crate::local_time_zone());
         let since_midnight = local.time().duration_since(jiff::civil::Time::midnight());
         now + Duration::from_secs(SECONDS_PER_DAY as u64) - since_midnight.unsigned_abs()
     })
