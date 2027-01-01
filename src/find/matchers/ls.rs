@@ -78,10 +78,18 @@ pub struct Ls {
 /// path is the fallback for the `'path'` part of the message. With
 /// `-ignore_readdir_race`, a vanished non-root entry is skipped silently,
 /// the way the delete matcher treats one.
-fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut MatcherIO) {
+fn report_stat_failure(
+    e: &WalkError,
+    file_info: &WalkEntry,
+    matcher_io: &mut MatcherIO,
+    out: &mut impl Write,
+) {
     if e.is_not_found() && matcher_io.ignore_readdir_race() && file_info.depth() > 0 {
         return;
     }
+    // Keep the diagnostic after the entries already listed. A failure shows up
+    // again on the next write or flush, which reports it.
+    let _ = out.flush();
     let message = uucore::error::strip_errno(&std::io::Error::from(e));
     let path = e.path().unwrap_or_else(|| file_info.path());
     writeln!(
@@ -131,7 +139,7 @@ impl Ls {
         let metadata = match file_info.metadata() {
             Ok(metadata) => metadata,
             Err(e) => {
-                report_stat_failure(&e, file_info, matcher_io);
+                report_stat_failure(&e, file_info, matcher_io, &mut out);
                 return;
             }
         };
@@ -209,7 +217,7 @@ impl Ls {
         let metadata = match file_info.metadata() {
             Ok(metadata) => metadata,
             Err(e) => {
-                report_stat_failure(&e, file_info, matcher_io);
+                report_stat_failure(&e, file_info, matcher_io, &mut out);
                 return;
             }
         };

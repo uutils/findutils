@@ -860,6 +860,7 @@ impl Printf {
                         }
                     }
                     Err(e) => {
+                        out.flush()?;
                         eprintln!(
                             "Error processing '{}': {}",
                             file_info.path().to_string_lossy(),
@@ -871,9 +872,6 @@ impl Printf {
             }
         }
 
-        // Flush like -print does, so that write errors are reported and the
-        // output comes before that of any later -exec.
-        out.flush()?;
         result
     }
 
@@ -1041,16 +1039,16 @@ mod tests {
     }
 
     #[test]
-    fn print_flushes_its_output() -> Result<(), Box<dyn Error>> {
+    fn only_backslash_c_flushes_the_output() -> Result<(), Box<dyn Error>> {
         let abbbc = get_dir_entry_for("./test_data/simple", "abbbc");
 
-        for format in ["literal", "%p", "%p\\0", "%p\\n", "\\c"] {
+        for (format, expected) in [("%p\\n", Ok(())), ("%p\\c", Err(ErrorKind::StorageFull))] {
             let printf = Printf::new(format, None)?;
             assert_eq!(
                 printf
                     .print(&abbbc, None, FailingFlushWriter)
                     .map_err(|error| error.kind()),
-                Err(ErrorKind::StorageFull),
+                expected,
                 "format {format:?}"
             );
         }

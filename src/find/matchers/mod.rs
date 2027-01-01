@@ -154,6 +154,7 @@ pub struct MatcherIO<'a> {
     ignore_readdir_race: bool,
     /// The starting point as supplied for this walk.
     starting_point: Option<&'a Path>,
+    stdout_errors: StdoutErrors,
     deps: &'a dyn Dependencies,
 }
 
@@ -165,6 +166,7 @@ impl<'a> MatcherIO<'a> {
             quit: false,
             ignore_readdir_race: false,
             starting_point: None,
+            stdout_errors: StdoutErrors::default(),
             deps,
         }
     }
@@ -177,6 +179,7 @@ impl<'a> MatcherIO<'a> {
         Self {
             starting_point: Some(starting_point),
             ignore_readdir_race: config.ignore_readdir_race,
+            stdout_errors: config.stdout_errors.clone(),
             ..Self::new(deps)
         }
     }
@@ -222,6 +225,15 @@ impl<'a> MatcherIO<'a> {
     #[must_use]
     pub fn now(&self) -> SystemTime {
         self.deps.now()
+    }
+
+    /// Writes out the buffered standard output, so that it comes before
+    /// anything a command, a prompt or a diagnostic is about to print.
+    pub(super) fn flush_output(&mut self) {
+        let result = self.deps.get_output().borrow_mut().flush();
+        if let Err(error) = result {
+            self.stdout_errors.clone().handle(&error, self);
+        }
     }
 
     /// Prompt the user and return whether they confirmed.  Delegates to

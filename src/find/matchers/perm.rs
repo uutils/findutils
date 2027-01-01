@@ -116,7 +116,7 @@ impl PermMatcher {
 
 impl Matcher for PermMatcher {
     #[cfg(unix)]
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         use std::os::unix::fs::PermissionsExt;
         match file_info.metadata() {
             Ok(metadata) => {
@@ -129,6 +129,7 @@ impl Matcher for PermMatcher {
                     .mode_bits_match(pattern, metadata.permissions().mode())
             }
             Err(e) => {
+                matcher_io.flush_output();
                 writeln!(
                     &mut stderr(),
                     "Error getting permissions for {}: {}",
