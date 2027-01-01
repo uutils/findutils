@@ -3839,19 +3839,43 @@ fn find_reports_stdout_write_error_once() {
 #[cfg(unix)]
 fn find_stops_when_stdout_pipe_is_closed() {
     let temp_dir = Builder::new().prefix("find_closed_pipe").tempdir().unwrap();
-    let printed = temp_dir.path().join("printed");
+    let executed = temp_dir.path().join("executed");
     for action in [&["-print"][..], &["-ls"], &["-printf", "%p\n"]] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         ucmd()
             .arg("test_data/simple")
             .args(action)
-            .args(&["-fprint", printed.to_str().unwrap()])
+            .args(&["-exec", "touch", executed.to_str().unwrap(), ";"])
             .set_stdout(writer)
             .run()
             .no_stderr();
-        assert_eq!(fs::read_to_string(&printed).unwrap(), "");
+        assert!(!executed.exists(), "{action:?}");
     }
+}
+
+#[rstest::rstest]
+#[case::exec(&["-name", "b", "-exec", "echo", "ran", ";"], "ran\n")]
+#[case::exec_plus(&["-name", "b", "-exec", "echo", "ran", "{}", "+"], "ran b\n")]
+#[case::delete(&["-name", "b", "-delete"], "Failed to delete")]
+#[cfg(unix)]
+fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expected: &str) {
+    use std::io::Read;
+
+    let temp_dir = Builder::new().prefix("find_order").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("b/inside")).unwrap();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // stdout and stderr share one pipe, like `find ... 2>&1 | cat`.
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["b", "-maxdepth", "0", "-print"])
+        .args(action)
+        .set_stdout(writer.try_clone().unwrap())
+        .set_stderr(writer)
+        .run();
+    let mut output = String::new();
+    reader.read_to_string(&mut output).unwrap();
+    assert!(output.starts_with(&format!("b\n{expected}")), "{output:?}");
 }
 
 #[test]

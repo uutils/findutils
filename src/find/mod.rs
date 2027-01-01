@@ -15,7 +15,7 @@ use std::env;
 use std::error::Error;
 use std::fs::Metadata;
 use std::io::IsTerminal;
-use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
+use std::io::{self, stderr, stdout, BufRead, BufReader, BufWriter, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -103,6 +103,9 @@ pub trait Dependencies {
     fn confirm(&self, prompt: &str) -> bool;
 }
 
+/// How much output to gather before writing it when stdout is not a terminal.
+const OUTPUT_BUFFER_SIZE: usize = 64 * 1024;
+
 /// Struct that holds the dependencies we use when run as the real executable.
 pub struct StandardDependencies {
     output: Rc<RefCell<dyn Write>>,
@@ -127,8 +130,18 @@ impl StandardDependencies {
         #[cfg(not(unix))]
         let tty = None;
 
+        // Show matches right away at a terminal, otherwise write them in blocks.
+        let output: Rc<RefCell<dyn Write>> = if stdout().is_terminal() {
+            Rc::new(RefCell::new(stdout()))
+        } else {
+            Rc::new(RefCell::new(BufWriter::with_capacity(
+                OUTPUT_BUFFER_SIZE,
+                stdout(),
+            )))
+        };
+
         Self {
-            output: Rc::new(RefCell::new(stdout())),
+            output,
             now: SystemTime::now(),
             tty,
         }
@@ -631,6 +644,8 @@ fn process_dir(
                     && err.depth().is_some_and(|depth| depth > 0) => {}
             Err(err) => {
                 ret = 1;
+                // A failure shows up again on the next write or flush.
+                let _ = deps.get_output().borrow_mut().flush();
                 let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
                     Some(path) if err.is_cycle() => writeln!(
@@ -714,14 +729,17 @@ fn do_find(args: &[&str], deps: &dyn Dependencies) -> Result<i32, Box<dyn Error>
         for (name, help) in DEBUG_FLAGS {
             writeln!(output, "{name:<10} {help}")?;
         }
+        output.flush()?;
         return Ok(0);
     }
     if paths_and_matcher.config.help_requested {
         print_help(deps)?;
+        deps.get_output().borrow_mut().flush()?;
         return Ok(0);
     }
     if paths_and_matcher.config.version_requested {
         print_version(deps)?;
+        deps.get_output().borrow_mut().flush()?;
         return Ok(0);
     }
 
@@ -754,7 +772,13 @@ fn do_find(args: &[&str], deps: &dyn Dependencies) -> Result<i32, Box<dyn Error>
         ret = 1;
     }
 
-    Ok(ret)
+    let mut matcher_io =
+        matchers::MatcherIO::for_walk(deps, Path::new(""), &paths_and_matcher.config);
+    matcher_io.flush_output();
+    match matcher_io.exit_code() {
+        0 => Ok(ret),
+        code => Ok(code),
+    }
 }
 
 fn print_help(deps: &dyn Dependencies) -> Result<(), io::Error> {
@@ -892,6 +916,8 @@ pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
     match do_find(&args[1..], deps) {
         Ok(ret) => ret,
         Err(e) => {
+            // This error is the one to report, not a failure to write.
+            let _ = deps.get_output().borrow_mut().flush();
             // `do_find` was handed argv without the program name.
             let e = ParseError::shift(e, 1);
             // Only at a terminal or with `UUTILS_DIAG=always`, so captured

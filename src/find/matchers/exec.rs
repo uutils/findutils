@@ -126,6 +126,11 @@ impl SingleExecMatcher {
 
 impl Matcher for SingleExecMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        // Before the prompt, and before anything the command prints.
+        matcher_io.flush_output();
+        if matcher_io.should_quit() {
+            return false;
+        }
         let (dir, path_to_file) = command_path(file_info, self.exec_in_parent_dir);
 
         let resolved_executable = match self.executable {
@@ -215,6 +220,7 @@ impl MultiExecMatcher {
     }
 
     fn run_command(&self, command: &mut argmax::Command, matcher_io: &mut MatcherIO) {
+        matcher_io.flush_output();
         match command.status() {
             Ok(status) => {
                 if !status.success() {
@@ -245,6 +251,7 @@ impl Matcher for MultiExecMatcher {
         *pending = match self.new_command(dir, path_to_file.as_os_str()) {
             Ok(command) => Some(command),
             Err(e) => {
+                matcher_io.flush_output();
                 let _ = writeln!(
                     &mut stderr(),
                     "Cannot fit a single argument {}: {}",

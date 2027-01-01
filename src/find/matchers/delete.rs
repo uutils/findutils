@@ -37,6 +37,7 @@ impl Matcher for DeleteMatcher {
             // parent directory was read is not an error, and -delete is true.
             Err(e) if e.kind() == ErrorKind::NotFound && matcher_io.ignore_readdir_race() => true,
             Err(e) => {
+                matcher_io.flush_output();
                 matcher_io.set_exit_code(1);
                 writeln!(&mut stderr(), "Failed to delete {path_str}: {e}").unwrap();
                 false

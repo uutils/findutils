@@ -49,16 +49,15 @@ impl Printer {
         // Replacing invalid bytes can change which file the path names.
         let result = out.write_all(&uucore::os_str_as_bytes_lossy(file_info.path().as_os_str()));
 
-        let result = result
-            .and_then(|()| write!(out, "{}", self.delimiter))
-            .and_then(|()| out.flush());
+        let result = result.and_then(|()| write!(out, "{}", self.delimiter));
         if let Err(e) = result {
             if self.output_file.is_none() {
                 self.stdout_errors.handle(&e, matcher_io);
                 return;
             }
             if e.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+                matcher_io.quit();
+                return;
             }
             writeln!(
                 &mut stderr(),
