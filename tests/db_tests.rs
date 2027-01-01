@@ -378,6 +378,35 @@ fn test_updatedb_version() {
     );
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::existing_target(Some("keep me"))]
+#[case::dangling(None)]
+fn test_updatedb_output_symlink(#[case] content: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    if let Some(content) = content {
+        std::fs::write(&target, content).unwrap();
+    }
+    let output = dir.path().join("link");
+    std::os::unix::fs::symlink(&target, &output).unwrap();
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            "--localpaths=./test_data/simple".to_string(),
+            format!("--output={}", output.display()),
+        ])
+        .assert()
+        .failure()
+        .stderr(format!(
+            "Error: cannot create '{}': it is a symbolic link\n",
+            output.display()
+        ));
+
+    assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), content);
+}
+
 #[test]
 fn test_locate_invalid_flag() {
     Command::cargo_bin("locate")
