@@ -866,6 +866,51 @@ fn xargs_parallel_more_procs_than_cpus() {
 }
 
 #[test]
+#[cfg(unix)]
+fn xargs_process_slot_var() {
+    // Without -P only one command runs at a time, so all of them get slot 0,
+    // which replaces a value from the environment.
+    ucmd()
+        .env("SLOT", "7")
+        .args(&["--process-slot-var=SLOT", "-n1", "sh", "-c"])
+        .arg("echo $SLOT $0")
+        .pipe_in("a b")
+        .succeeds()
+        .stdout_only("0 a\n0 b\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_process_slot_var_parallel() {
+    // The first command keeps slot 0 until the others are done, so these have
+    // to take turns with slot 1.
+    let dir = tempfile::tempdir().unwrap();
+    let result = ucmd()
+        .current_dir(dir.path())
+        .args(&["--process-slot-var", "SLOT", "-P2", "-n1", "sh", "-c"])
+        .arg(
+            "echo $SLOT $0; case $0 in
+                a) while [ ! -e done ]; do sleep 0.02; done;;
+                d) : > done;;
+            esac",
+        )
+        .pipe_in("a b c d")
+        .succeeds();
+    assert_eq!(sorted_lines(&result), ["0 a", "1 b", "1 c", "1 d"]);
+}
+
+#[rstest::rstest]
+#[case("", "must not be empty")]
+#[case("A=B", "must not contain '='")]
+fn xargs_process_slot_var_invalid_name(#[case] name: &str, #[case] expected_err: &str) {
+    ucmd()
+        .args(&[&format!("--process-slot-var={name}"), "echo"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains(expected_err);
+}
+
+#[test]
 fn xargs_exec_negative_parallel() {
     ucmd()
         .args(&["-P=-1"])
