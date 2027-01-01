@@ -379,7 +379,7 @@ pub fn build_top_level_matcher(
 
 /// Helper function for `build_matcher_tree`.
 fn are_more_expressions(args: &[&str], index: usize) -> bool {
-    (index < args.len() - 1) && !matches!(args[index + 1], ")" | "-)")
+    (index < args.len() - 1) && !is_close_paren(args[index + 1])
 }
 
 fn convert_arg_to_number(
@@ -747,6 +747,10 @@ fn lookup_predicate(arg: &str) -> Predicate {
         .map_or(Predicate::Other, |&(_, predicate)| predicate)
 }
 
+fn is_close_paren(arg: &str) -> bool {
+    matches!(lookup_predicate(arg), Predicate::CloseParen)
+}
+
 /// Starts an error about a file given on the command line with the file's
 /// quoted name, leaving out the " (os error N)" that Rust appends.
 fn name_file<T>(path: &str, result: Result<T, Box<dyn Error>>) -> Result<T, String> {
@@ -786,7 +790,7 @@ fn missing_argument_error(args: &[&str], index: usize) -> ParseError {
 /// either because the expression ends there or because a ')' closes it.
 fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
     let operator = args[index];
-    if matches!(args.get(index + 1), Some(&(")" | "-)"))) {
+    if args.get(index + 1).copied().is_some_and(is_close_paren) {
         ParseError::new(format!(
             "expected an expression between '{operator}' and ')'"
         ))
@@ -1396,8 +1400,7 @@ fn build_matcher_tree(
                         .into());
                 };
 
-                let bracket = args[i - 1];
-                if matches!(bracket, "(" | "-(") {
+                if open_bracket_index + 1 == i {
                     return Err(ParseError::new(
                         "invalid expression; empty parentheses are not allowed.",
                     )

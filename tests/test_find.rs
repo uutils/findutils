@@ -4748,3 +4748,48 @@ fn dashed_operators_behave_like_the_plain_ones() {
         .fails()
         .stderr_contains("empty parentheses are not allowed");
 }
+
+#[rstest::rstest]
+#[case::dashed_open(&["-(", "-name", "abbbc", ")"])]
+#[case::dashed_close(&["(", "-name", "abbbc", "-)"])]
+fn dashed_and_plain_parentheses_can_be_mixed(#[case] expression: &[&str]) {
+    ucmd()
+        .arg(fix_up_slashes("./test_data/simple"))
+        .args(expression)
+        .succeeds()
+        .stdout_is(fix_up_slashes("./test_data/simple/abbbc\n"));
+}
+
+#[test]
+fn dashed_operator_without_a_starting_point() {
+    ucmd()
+        .args(&["-!", "-name", "x", "-maxdepth", "0"])
+        .succeeds()
+        .stdout_is(".\n")
+        .stderr_contains("warning: operator '-!'");
+}
+
+#[test]
+fn dashed_not_without_operand_in_dashed_parentheses() {
+    ucmd()
+        .args(&["-(", "-!", "-)"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("expected an expression between '-!' and ')'");
+}
+
+/// A parenthesis that is the argument of a test does not open a group.
+#[rstest::rstest]
+#[case::plain("(")]
+#[case::dashed("-(")]
+fn parenthesis_as_argument_before_closing(#[case] name: &str) {
+    let temp_dir = Builder::new().prefix("paren").tempdir().unwrap();
+    File::create(temp_dir.path().join(name)).unwrap();
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["(", "-name", name, ")", "-printf", "%f\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_is(format!("{name}\n"));
+}
