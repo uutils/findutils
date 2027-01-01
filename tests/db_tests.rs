@@ -708,3 +708,33 @@ fn test_locate_limit_statistics_reports_every_database() {
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
+
+// a path that find prints twice in a row must not hide the entries that follow it
+#[test]
+fn test_updatedb_repeated_path() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let twice = dir.path().join("listed-twice");
+    let after = dir.path().join("zz-after");
+    std::fs::write(&twice, b"").unwrap();
+    std::fs::write(&after, b"").unwrap();
+    let db = dir.path().join("db");
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            format!("--localpaths={0} {0} {1}", twice.display(), after.display()),
+            format!("--output={}", db.display()),
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            "zz-after".to_string(),
+            format!("--database={}", db.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", after.display()));
+}
