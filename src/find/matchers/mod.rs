@@ -241,7 +241,7 @@ impl<'a> MatcherIO<'a> {
 
     /// Prints a diagnostic to stderr, after the output that precedes it. Must
     /// not be called while standard output is borrowed.
-    fn report(&mut self, message: impl std::fmt::Display) {
+    pub(super) fn report(&mut self, message: impl std::fmt::Display) {
         self.flush_output();
         let _ = writeln!(&mut stderr(), "{message}");
     }

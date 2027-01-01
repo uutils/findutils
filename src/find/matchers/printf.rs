@@ -879,6 +879,8 @@ impl Printf {
 
     fn handle_output_error(&self, error: &std::io::Error, matcher_io: &mut MatcherIO) {
         let Some((_, path)) = &self.output_file else {
+            // Not every error is a failed write: keep this one after the output.
+            matcher_io.flush_output();
             self.stdout_errors.handle(error, matcher_io);
             return;
         };
