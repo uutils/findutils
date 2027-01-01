@@ -349,21 +349,23 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
     find_main(find_args.as_slice(), &deps);
 
     let output_path = config.output;
-    let file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(&output_path)
-        .map_err(|e| {
-            USimpleError::new(
-                1,
-                format!(
-                    "cannot create '{}': {}",
-                    output_path.display(),
-                    strip_errno(&e)
-                ),
-            )
-        })?;
+    let mut options = OpenOptions::new();
+    options.write(true).truncate(true).create(true);
+    // Whoever can write to the directory of the database could otherwise make
+    // updatedb overwrite any file.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, uucore::libc::O_NOFOLLOW);
+    let file = options.open(&output_path).map_err(|e| {
+        let reason = if cfg!(unix) && output_path.is_symlink() {
+            "it is a symbolic link".into()
+        } else {
+            strip_errno(&e)
+        };
+        USimpleError::new(
+            1,
+            format!("cannot create '{}': {reason}", output_path.display()),
+        )
+    })?;
     let mut writer = BufWriter::new(file);
 
     // strip the trailing "(os error N)" so write failures read like the create error above
