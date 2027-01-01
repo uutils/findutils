@@ -47,7 +47,7 @@ ctor = "1.0"
 # TODO(MSRV>=1.99): the dependency should no longer be necessary as its functionality is
 # available in the std
 filetime = "=0.2.29"
-nix = { version = "0.32", features = ["fs", "signal"] }
+nix = { version = "0.32", features = ["fs", "process", "signal", "term"] }
 rstest = "0.29.0"
 tempfile = "3"
 uutests = "0.13.0"
