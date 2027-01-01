@@ -7,7 +7,7 @@
 use std::error::Error;
 use std::str::FromStr;
 
-use super::{ComparableValue, Matcher, MatcherIO, WalkEntry};
+use super::{metadata_or_report, ComparableValue, Matcher, MatcherIO, WalkEntry};
 
 #[derive(Clone, Copy, Debug)]
 enum Unit {
@@ -82,19 +82,10 @@ impl SizeMatcher {
 
 impl Matcher for SizeMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        match file_info.metadata() {
-            Ok(metadata) => self
-                .value_to_match
-                .matches(byte_size_to_unit_size(self.unit, metadata.len())),
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting file size for {}: {}",
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-        }
+        metadata_or_report(file_info, matcher_io).is_some_and(|metadata| {
+            self.value_to_match
+                .matches(byte_size_to_unit_size(self.unit, metadata.len()))
+        })
     }
 }
 

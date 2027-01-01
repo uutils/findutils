@@ -5,13 +5,14 @@
 // https://opensource.org/licenses/MIT.
 
 use std::error::Error;
+use std::fmt::Display;
 use std::fs::Metadata;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
-use super::{ComparableValue, Follow, Matcher, MatcherIO, WalkEntry};
+use super::{metadata_or_report, ComparableValue, Follow, Matcher, MatcherIO, WalkEntry};
 
 const SECONDS_PER_DAY: i64 = 60 * 60 * 24;
 
@@ -31,6 +32,26 @@ fn get_time(matcher_io: &mut MatcherIO, today_start: bool) -> SystemTime {
     } else {
         now
     }
+}
+
+/// Runs a time test on the entry's metadata. The test is false if that cannot be
+/// read, or if `test` fails to get the times it needs, called `what` in the message.
+fn match_times(
+    file_info: &WalkEntry,
+    matcher_io: &mut MatcherIO,
+    what: impl Display,
+    test: impl FnOnce(&Metadata) -> Result<bool, Box<dyn Error>>,
+) -> bool {
+    let Some(metadata) = metadata_or_report(file_info, matcher_io) else {
+        return false;
+    };
+    test(metadata).unwrap_or_else(|e| {
+        matcher_io.report(format_args!(
+            "Error getting {what} for {}: {e}",
+            file_info.path().to_string_lossy()
+        ));
+        false
+    })
 }
 
 /// `-newerXY` option.
@@ -90,26 +111,20 @@ impl NewerOptionMatcher {
         })
     }
 
-    fn matches_impl(&self, file_info: &WalkEntry) -> Result<bool, Box<dyn Error>> {
-        let x_option_time = self.x_option.get_file_time(file_info.metadata()?)?;
+    fn matches_impl(&self, metadata: &Metadata) -> Result<bool, Box<dyn Error>> {
+        let x_option_time = self.x_option.get_file_time(metadata)?;
         Ok(x_option_time > self.reference_time)
     }
 }
 
 impl Matcher for NewerOptionMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        match self.matches_impl(file_info) {
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting {:?} time for {}: {}",
-                    self.x_option,
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-            Ok(t) => t,
-        }
+        match_times(
+            file_info,
+            matcher_io,
+            format_args!("{:?} time", self.x_option),
+            |metadata| self.matches_impl(metadata),
+        )
     }
 }
 
@@ -128,8 +143,8 @@ impl NewerTimeMatcher {
         }
     }
 
-    fn matches_impl(&self, file_info: &WalkEntry) -> Result<bool, Box<dyn Error>> {
-        let this_time = self.newer_time_type.get_file_time(file_info.metadata()?)?;
+    fn matches_impl(&self, metadata: &Metadata) -> Result<bool, Box<dyn Error>> {
+        let this_time = self.newer_time_type.get_file_time(metadata)?;
         // `self.time` is in nanoseconds and negative before 1970.
         let nanos = self.time.unsigned_abs();
         let offset = u64::try_from(nanos / 1_000_000_000)
@@ -150,18 +165,12 @@ impl NewerTimeMatcher {
 
 impl Matcher for NewerTimeMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        match self.matches_impl(file_info) {
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting {:?} time for {}: {}",
-                    self.newer_time_type,
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-            Ok(t) => t,
-        }
+        match_times(
+            file_info,
+            matcher_io,
+            format_args!("{:?} time", self.newer_time_type),
+            |metadata| self.matches_impl(metadata),
+        )
     }
 }
 
@@ -235,18 +244,12 @@ pub struct FileTimeMatcher {
 impl Matcher for FileTimeMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         let start_time = get_time(matcher_io, self.today_start);
-        match self.matches_impl(file_info, start_time) {
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting {:?} time for {}: {}",
-                    self.file_time_type,
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-            Ok(t) => t,
-        }
+        match_times(
+            file_info,
+            matcher_io,
+            format_args!("{:?} time", self.file_time_type),
+            |metadata| self.matches_impl(metadata, start_time),
+        )
     }
 }
 
@@ -255,10 +258,10 @@ impl FileTimeMatcher {
     /// to deal with the errors.
     fn matches_impl(
         &self,
-        file_info: &WalkEntry,
+        metadata: &Metadata,
         start_time: SystemTime,
     ) -> Result<bool, Box<dyn Error>> {
-        let this_time = self.file_time_type.get_file_time(file_info.metadata()?)?;
+        let this_time = self.file_time_type.get_file_time(metadata)?;
         let mut is_negative = false;
         // durations can't be negative. So duration_since returns a duration
         // wrapped in an error if now < this_time.
@@ -336,28 +339,22 @@ impl Matcher for FileAgeRangeMatcher {
         } else {
             matcher_io.now()
         };
-        match self.matches_impl(file_info, start_time) {
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting {:?} time for {}: {}",
-                    self.file_time_type,
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-            Ok(t) => t,
-        }
+        match_times(
+            file_info,
+            matcher_io,
+            format_args!("{:?} time", self.file_time_type),
+            |metadata| self.matches_impl(metadata, start_time),
+        )
     }
 }
 
 impl FileAgeRangeMatcher {
     fn matches_impl(
         &self,
-        file_info: &WalkEntry,
+        metadata: &Metadata,
         start_time: SystemTime,
     ) -> Result<bool, Box<dyn Error>> {
-        let this_time = self.file_time_type.get_file_time(file_info.metadata()?)?;
+        let this_time = self.file_time_type.get_file_time(metadata)?;
         let mut is_negative = false;
         let age = match start_time.duration_since(this_time) {
             Ok(duration) => duration,
@@ -388,23 +385,17 @@ pub struct UsedMatcher {
 
 impl Matcher for UsedMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        match self.matches_impl(file_info) {
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting access and change times for {}: {}",
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-            Ok(t) => t,
-        }
+        match_times(
+            file_info,
+            matcher_io,
+            "access and change times",
+            |metadata| self.matches_impl(metadata),
+        )
     }
 }
 
 impl UsedMatcher {
-    fn matches_impl(&self, file_info: &WalkEntry) -> Result<bool, Box<dyn Error>> {
-        let metadata = file_info.metadata()?;
+    fn matches_impl(&self, metadata: &Metadata) -> Result<bool, Box<dyn Error>> {
         let accessed = FileTimeType::Accessed.get_file_time(metadata)?;
         let changed = FileTimeType::Changed.get_file_time(metadata)?;
         let Ok(used) = accessed.duration_since(changed) else {
@@ -731,7 +722,7 @@ mod tests {
         let matcher = FileTimeMatcher::new(file_time_type, days, true);
         assert_eq!(
             matcher
-                .matches_impl(&entry, midnight)
+                .matches_impl(entry.metadata().unwrap(), midnight)
                 .expect("match file time"),
             expected
         );

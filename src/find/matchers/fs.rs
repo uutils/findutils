@@ -2,6 +2,8 @@
 //
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
+#[cfg(unix)]
+use super::metadata_or_report;
 use super::{Matcher, MatcherIO, WalkEntry};
 #[cfg(unix)]
 use uucore::error::UResult;
@@ -105,12 +107,7 @@ impl Matcher for FileSystemMatcher {
         // Reuse the metadata already cached on the entry (a single shared `statx` per entry)
         // rather than issuing a fresh `lstat`/`statx` here. With several `-fstype` clauses (as
         // `updatedb` builds) this turns N stats per file into one.
-        let Ok(metadata) = file_info.metadata() else {
-            matcher_io.report(format_args!(
-                "Error getting filesystem type for {}",
-                file_info.path().to_string_lossy()
-            ));
-
+        let Some(metadata) = metadata_or_report(file_info, matcher_io) else {
             return false;
         };
         let dev_id = metadata.dev().to_string();

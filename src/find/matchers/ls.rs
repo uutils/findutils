@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
+use super::{metadata_or_report, Matcher, MatcherIO, StdoutErrors, WalkEntry};
 
 /// Formats the date column: the time of day for
 /// timestamps from 180 days before find started until one hour after it,
@@ -69,27 +69,6 @@ fn format_permissions(file_attributes: u32) -> String {
 pub struct Ls {
     output_file: Option<File>,
     stdout_errors: StdoutErrors,
-}
-
-/// Print GNU find's one-line diagnostic for an entry whose stat failed and
-/// record the failure in the exit status; the walk carries on with the next
-/// entry, the way GNU find does. `WalkEntry::metadata()` wraps the stat error
-/// in a `WalkError` that may not carry the entry's path, so the entry's own
-/// path is the fallback for the `'path'` part of the message. With
-/// `-ignore_readdir_race`, a vanished non-root entry is skipped silently,
-/// the way the delete matcher treats one.
-fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut MatcherIO) {
-    if e.is_not_found() && matcher_io.ignore_readdir_race() && file_info.depth() > 0 {
-        return;
-    }
-    let message = uucore::error::strip_errno(&std::io::Error::from(e));
-    let path = e.path().unwrap_or_else(|| file_info.path());
-    matcher_io.report(format_args!(
-        "{}: '{}': {message}",
-        crate::find::program_name(),
-        path.display()
-    ));
-    matcher_io.set_exit_code(1);
 }
 
 impl Ls {
@@ -255,12 +234,8 @@ impl Matcher for Ls {
         // GNU find prints one diagnostic for an entry whose stat fails (a
         // file removed after the directory read, a path too long, ...), sets
         // the exit status to 1 and carries on with the remaining entries.
-        let metadata = match file_info.metadata() {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                report_stat_failure(&e, file_info, matcher_io);
-                return true;
-            }
+        let Some(metadata) = metadata_or_report(file_info, matcher_io) else {
+            return true;
         };
         if let Some(file) = &self.output_file {
             self.print(file_info, metadata, matcher_io, file, true);

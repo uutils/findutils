@@ -1,7 +1,7 @@
 //! Paths encountered during a walk.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
@@ -218,6 +218,12 @@ pub struct WalkEntry {
     follow: Follow,
     /// Cached metadata.
     meta: OnceCell<Result<Metadata, WalkError>>,
+    /// Whether a failure to read the metadata has been reported.
+    stat_failure_reported: Cell<bool>,
+    /// The inode number from the directory listing, if that is the one of the
+    /// file being tested.
+    #[cfg(unix)]
+    listed_inode: Option<u64>,
 }
 
 /// Directory prefix and basename of a Unix starting point, as used by
@@ -339,6 +345,9 @@ impl WalkEntry {
             types: None,
             follow,
             meta: OnceCell::new(),
+            stat_failure_reported: Cell::new(false),
+            #[cfg(unix)]
+            listed_inode: None,
         }
     }
 
@@ -356,6 +365,11 @@ impl WalkEntry {
                 // DirEntry::file_type() is wrong for root symlinks when follow_root_links is set
                 if entry.depth() != 0 || follow == Follow::Never {
                     ret.types = Some((entry.file_type().into(), entry.path_is_symlink()));
+                    // A followed link is listed with its own number, not its target's.
+                    #[cfg(unix)]
+                    if entry.depth() != 0 && !(ret.follow() && entry.path_is_symlink()) {
+                        ret.listed_inode = Some(walkdir::os::unix::DirEntryExt::ino(entry));
+                    }
                 }
                 Ok(ret)
             }
@@ -431,6 +445,18 @@ impl WalkEntry {
     pub fn metadata(&self) -> Result<&Metadata, WalkError> {
         let result = self.meta.get_or_init(|| self.get_metadata());
         result.as_ref().map_err(std::clone::Clone::clone)
+    }
+
+    /// The inode number, if known without reading the metadata.
+    #[cfg(unix)]
+    pub(super) fn listed_inode(&self) -> Option<u64> {
+        self.listed_inode
+    }
+
+    /// Note that a failure to read the metadata is being reported. Returns
+    /// whether it already was, so that several tests report it only once.
+    pub(super) fn mark_stat_failure_reported(&self) -> bool {
+        self.stat_failure_reported.replace(true)
     }
 
     /// Get the file type of this entry.

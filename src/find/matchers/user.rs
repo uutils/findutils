@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+#[cfg(unix)]
+use super::metadata_or_report;
 use super::{ComparableValue, Matcher, MatcherIO, WalkEntry};
 
 #[cfg(unix)]
@@ -41,11 +43,9 @@ impl UserMatcher {
 
 impl Matcher for UserMatcher {
     #[cfg(unix)]
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        match file_info.metadata() {
-            Ok(metadata) => self.uid.matches(metadata.uid().into()),
-            Err(_) => false,
-        }
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        metadata_or_report(file_info, matcher_io)
+            .is_some_and(|metadata| self.uid.matches(metadata.uid().into()))
     }
 
     #[cfg(not(unix))]
@@ -58,12 +58,9 @@ pub struct NoUserMatcher {}
 
 impl Matcher for NoUserMatcher {
     #[cfg(unix)]
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        let Ok(metadata) = file_info.metadata() else {
-            return true;
-        };
-
-        !super::names::user_exists(metadata.uid())
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        metadata_or_report(file_info, matcher_io)
+            .is_some_and(|metadata| !super::names::user_exists(metadata.uid()))
     }
 
     #[cfg(not(unix))]
