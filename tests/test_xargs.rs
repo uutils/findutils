@@ -870,6 +870,68 @@ fn xargs_parallel_failure_wins_over_input_error() {
     }
 }
 
+#[rstest::rstest]
+#[case::sequential(&["-n1"])]
+#[case::parallel_one(&["-P1", "-n1"])]
+#[case::parallel_two(&["-P2", "-n1"])]
+fn xargs_exit_123_survives_trailing_input_error(#[case] extra_args: &[&str]) {
+    let cmd = path_to_testing_commandline();
+    let failing = [cmd.as_str(), "-", "--no_print_cwd", "--exit_with_failure"];
+
+    // Unmatched quote after a failed command still reports the quote error
+    // while keeping exit status 123.
+    ucmd()
+        .args(extra_args)
+        .args(&failing)
+        .pipe_in("a\n\"b\n")
+        .fails_with_code(123)
+        .stderr_contains("unmatched double quote")
+        .stdout_contains("\na\n");
+
+    // Argument too large after a failed command also keeps exit status 123.
+    let limit = cmd.len() + 80;
+    let limit_str = limit.to_string();
+    let oversized = format!("a\n{}\n", "x".repeat(limit));
+    ucmd()
+        .args(extra_args)
+        .args(&["-s", &limit_str])
+        .args(&failing)
+        .pipe_in(oversized)
+        .fails_with_code(123)
+        .stderr_contains("Argument too large")
+        .stdout_contains("\na\n");
+}
+
+#[test]
+fn xargs_exit_123_vs_pending_and_urgent_failure() {
+    let cmd = path_to_testing_commandline();
+    let failing = [cmd.as_str(), "-", "--no_print_cwd", "--exit_with_failure"];
+
+    // Without -x, the pending batch runs before the quote error and fails (123).
+    ucmd()
+        .args(&failing)
+        .pipe_in("a \"b\n")
+        .fails_with_code(123)
+        .stderr_contains("unmatched double quote")
+        .stdout_contains("\na\n");
+
+    // With -x, the incomplete pending batch is dropped, so no command failed (1).
+    ucmd()
+        .arg("-x")
+        .args(&failing)
+        .pipe_in("a \"b\n")
+        .fails_with_code(1)
+        .stderr_contains("unmatched double quote")
+        .no_stdout();
+
+    // A later exit-255 command still overrides 123 with 124.
+    ucmd()
+        .args(&["-n1", cmd.as_str(), "-", "--no_print_cwd"])
+        .pipe_in("--exit_with_failure\n--exit_with_urgent_failure\n\"b\n")
+        .fails_with_code(124)
+        .stderr_contains("exited with code 255");
+}
+
 #[test]
 fn xargs_parallel_zero() {
     // `-P 0` runs as many commands at once as possible.
