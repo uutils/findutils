@@ -870,8 +870,7 @@ fn is_unterminated_quote(e: &io::Error) -> bool {
 }
 
 struct WhitespaceDelimitedArgumentReader<R: Read> {
-    rd: NonFatalPipeReader<R>,
-    pending: Vec<u8>,
+    rd: BufReader<NonFatalPipeReader<R>>,
     // -I: each line is one argument, blanks inside it included.
     whole_lines: bool,
 }
@@ -882,8 +881,7 @@ where
 {
     fn new(rd: R) -> Self {
         Self {
-            rd: NonFatalPipeReader::new(rd),
-            pending: vec![],
+            rd: BufReader::with_capacity(INPUT_BUFFER_SIZE, NonFatalPipeReader::new(rd)),
             whole_lines: false,
         }
     }
@@ -902,7 +900,7 @@ where
 {
     #[cfg(unix)]
     fn buffered_bytes(&self) -> usize {
-        self.pending.len()
+        self.rd.buffer().len()
     }
 
     fn next(&mut self) -> io::Result<Option<Argument>> {
@@ -919,18 +917,17 @@ where
         // argument, while a run of blanks is just a delimiter.
         let mut in_argument = false;
 
-        let mut pending = vec![];
-        std::mem::swap(&mut pending, &mut self.pending);
-
         let mut escape: Option<Escape> = None;
-        let mut i = 0;
+        let mut buffer: &[u8] = &[];
+        let mut consumed = 0;
         loop {
-            if i == pending.len() {
-                pending.resize(INPUT_BUFFER_SIZE, 0);
-                // Already hit the end of our buffer, so read in some more data.
-                let bytes_read = self.rd.read(&mut pending[..])?;
+            if consumed == buffer.len() {
+                // Only reads once the data left by the previous call is used up.
+                self.rd.consume(consumed);
+                consumed = 0;
+                buffer = self.rd.fill_buf()?;
 
-                if bytes_read == 0 {
+                if buffer.is_empty() {
                     if let Some(Escape::Quote(q)) = &escape {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
@@ -942,15 +939,13 @@ where
                     if result.is_empty() {
                         return Ok(None);
                     }
-                    pending.clear();
                     break;
                 }
-
-                pending.resize(bytes_read, 0);
-                i = 0;
             }
 
-            match (&escape, pending[i]) {
+            let byte = buffer[consumed];
+            consumed += 1;
+            match (&escape, byte) {
                 (Some(Escape::Quote(quote)), c) if c == *quote => escape = None,
                 (Some(Escape::Quote(q)), b'\n') => {
                     return Err(io::Error::new(
@@ -985,13 +980,8 @@ where
                     result.push(c);
                 }
             }
-
-            i += 1;
         }
-
-        if i < pending.len() {
-            self.pending = pending.split_off(i + 1);
-        }
+        self.rd.consume(consumed);
 
         Ok(Some(Argument {
             arg: os_string_from_input(result),
@@ -2359,6 +2349,29 @@ mod tests {
         assert!(limiter
             .try_arg(make_arg_hard("abc"), empty_cursor())
             .is_ok());
+    }
+
+    #[test]
+    fn whitespace_reader_handles_arguments_across_buffers() {
+        // 14 bytes per line, so that the buffer ends inside of quotes, escapes
+        // and plain arguments in turn.
+        let input = b"'a b' c\\ d  e\n".repeat(INPUT_BUFFER_SIZE);
+        let mut reader = WhitespaceDelimitedArgumentReader::new(&input[..]);
+        for line in 0..INPUT_BUFFER_SIZE {
+            for (expected, kind) in [
+                ("a b", ArgumentKind::SoftTerminated),
+                ("c d", ArgumentKind::SoftTerminated),
+                ("e", ArgumentKind::HardTerminated),
+            ] {
+                let arg = expected.into();
+                assert_eq!(
+                    reader.next().unwrap(),
+                    Some(Argument { arg, kind }),
+                    "line {line}"
+                );
+            }
+        }
+        assert_eq!(reader.next().unwrap(), None);
     }
 
     #[test]
