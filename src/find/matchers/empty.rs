@@ -4,7 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::io::{self, stderr, Write};
+use std::io;
 
 use uucore::error::strip_errno;
 use walkdir::cursor::ReadDirBuffer;
@@ -39,13 +39,12 @@ impl Matcher for EmptyMatcher {
         result.unwrap_or_else(|err| {
             // Like GNU find, report the error, treat the file as not empty
             // and exit with status 1.
-            let _ = writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "{}: '{}': {}",
                 crate::find::program_name(),
                 file_info.path().display(),
                 strip_errno(&err)
-            );
+            ));
             matcher_io.set_exit_code(1);
             false
         })

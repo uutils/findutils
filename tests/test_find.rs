@@ -3858,6 +3858,9 @@ fn find_stops_when_stdout_pipe_is_closed() {
 #[case::exec(&["-name", "b", "-exec", "echo", "ran", ";"], "ran\n")]
 #[case::exec_plus(&["-name", "b", "-exec", "echo", "ran", "{}", "+"], "ran b\n")]
 #[case::delete(&["-name", "b", "-delete"], "Failed to delete")]
+#[case::ok(&["-ok", "echo", "{}", ";"], "< echo ... b > ? ")]
+#[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nError getting file size")]
+#[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: /dev/full: "))]
 #[cfg(unix)]
 fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expected: &str) {
     use std::io::Read;
@@ -3870,12 +3873,36 @@ fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expec
         .current_dir(temp_dir.path())
         .args(&["b", "-maxdepth", "0", "-print"])
         .args(action)
+        .pipe_in("n\n")
         .set_stdout(writer.try_clone().unwrap())
         .set_stderr(writer)
         .run();
     let mut output = String::new();
     reader.read_to_string(&mut output).unwrap();
     assert!(output.starts_with(&format!("b\n{expected}")), "{output:?}");
+}
+
+#[rstest::rstest]
+#[case::empty(&["-maxdepth", "0", "-print", "-empty"])]
+#[case::walk(&["-print"])]
+#[cfg(unix)]
+fn find_output_comes_before_unreadable_directory_error(#[case] args: &[&str]) {
+    use std::io::Read;
+
+    with_unreadable_dir("find_order_", "closed", |root| {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        ucmd()
+            .current_dir(root)
+            .arg("closed")
+            .args(args)
+            .set_stdout(writer.try_clone().unwrap())
+            .set_stderr(writer)
+            .run();
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+        let expected = format!("closed\n{PROGRAM}: 'closed': Permission denied\n");
+        assert_eq!(output, expected);
+    });
 }
 
 #[test]

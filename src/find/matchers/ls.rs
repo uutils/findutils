@@ -3,8 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 use std::{
-    fs::File,
-    io::{stderr, Write},
+    fs::{File, Metadata},
+    io::Write,
     time::SystemTime,
 };
 
@@ -78,32 +78,22 @@ pub struct Ls {
 /// path is the fallback for the `'path'` part of the message. With
 /// `-ignore_readdir_race`, a vanished non-root entry is skipped silently,
 /// the way the delete matcher treats one.
-fn report_stat_failure(
-    e: &WalkError,
-    file_info: &WalkEntry,
-    matcher_io: &mut MatcherIO,
-    out: &mut impl Write,
-) {
+fn report_stat_failure(e: &WalkError, file_info: &WalkEntry, matcher_io: &mut MatcherIO) {
     if e.is_not_found() && matcher_io.ignore_readdir_race() && file_info.depth() > 0 {
         return;
     }
-    // Keep the diagnostic after the entries already listed. A failure shows up
-    // again on the next write or flush, which reports it.
-    let _ = out.flush();
     let message = uucore::error::strip_errno(&std::io::Error::from(e));
     let path = e.path().unwrap_or_else(|| file_info.path());
-    writeln!(
-        &mut stderr(),
+    matcher_io.report(format_args!(
         "{}: '{}': {message}",
         crate::find::program_name(),
         path.display()
-    )
-    .unwrap();
+    ));
     matcher_io.set_exit_code(1);
 }
 
 impl Ls {
-    fn format_last_modified(metadata: &std::fs::Metadata, now: SystemTime) -> String {
+    fn format_last_modified(metadata: &Metadata, now: SystemTime) -> String {
         metadata
             .modified()
             .ok()
@@ -127,22 +117,12 @@ impl Ls {
     fn print(
         &self,
         file_info: &WalkEntry,
+        metadata: &Metadata,
         matcher_io: &mut MatcherIO,
         mut out: impl Write,
         print_error_message: bool,
     ) {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
-        // GNU find prints one diagnostic for an entry whose stat fails (a
-        // file removed after the directory read, a path too long, ...), sets
-        // the exit status to 1 and carries on with the remaining entries.
-        let metadata = match file_info.metadata() {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                report_stat_failure(&e, file_info, matcher_io, &mut out);
-                return;
-            }
-        };
 
         let inode_number = metadata.ino();
         // st_blocks counts 512-byte units; -ls shows 1 KiB ones
@@ -188,13 +168,11 @@ impl Ls {
             Ok(_) => {}
             Err(e) => {
                 if print_error_message {
-                    writeln!(
-                        &mut stderr(),
+                    matcher_io.report(format_args!(
                         "Error writing {:?} for {}",
                         file_info.path().to_string_lossy(),
                         e
-                    )
-                    .unwrap();
+                    ));
                     matcher_io.set_exit_code(1);
                 } else {
                     self.stdout_errors.handle(&e, matcher_io);
@@ -207,21 +185,13 @@ impl Ls {
     fn print(
         &self,
         file_info: &WalkEntry,
+        metadata: &Metadata,
         matcher_io: &mut MatcherIO,
         mut out: impl Write,
         print_error_message: bool,
     ) {
         // Non-Unix targets (Windows, wasm, ...) don't expose inode, owner,
         // group or Unix permission bits, so those columns are left blank.
-        // As on Unix, one diagnostic per entry whose stat fails, exit status 1.
-        let metadata = match file_info.metadata() {
-            Ok(metadata) => metadata,
-            Err(e) => {
-                report_stat_failure(&e, file_info, matcher_io, &mut out);
-                return;
-            }
-        };
-
         let inode_number = 0;
         let size = metadata.len();
         let number_of_blocks = {
@@ -266,13 +236,11 @@ impl Ls {
             Ok(_) => {}
             Err(e) => {
                 if print_error_message {
-                    writeln!(
-                        &mut stderr(),
+                    matcher_io.report(format_args!(
                         "Error writing {:?} for {}",
                         file_info.path().to_string_lossy(),
                         e
-                    )
-                    .unwrap();
+                    ));
                     matcher_io.set_exit_code(1);
                 } else {
                     self.stdout_errors.handle(&e, matcher_io);
@@ -284,11 +252,22 @@ impl Ls {
 
 impl Matcher for Ls {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        // GNU find prints one diagnostic for an entry whose stat fails (a
+        // file removed after the directory read, a path too long, ...), sets
+        // the exit status to 1 and carries on with the remaining entries.
+        let metadata = match file_info.metadata() {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                report_stat_failure(&e, file_info, matcher_io);
+                return true;
+            }
+        };
         if let Some(file) = &self.output_file {
-            self.print(file_info, matcher_io, file, true);
+            self.print(file_info, metadata, matcher_io, file, true);
         } else {
             self.print(
                 file_info,
+                metadata,
                 matcher_io,
                 &mut *matcher_io.deps.get_output().borrow_mut(),
                 false,

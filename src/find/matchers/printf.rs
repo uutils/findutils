@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::error::Error;
 use std::fs::File;
-use std::io::{stderr, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -812,13 +812,15 @@ impl Printf {
         self
     }
 
+    /// Returns the diagnostic for a directive that could not be formatted, which
+    /// the caller prints once it no longer holds the output.
     fn print(
         &self,
         file_info: &WalkEntry,
         starting_point: Option<&Path>,
         mut out: impl Write,
-    ) -> std::io::Result<()> {
-        let mut result = Ok(());
+    ) -> std::io::Result<Option<String>> {
+        let mut result = Ok(None);
         for component in &self.format.components {
             match component {
                 FormatComponent::Literal(literal) => write!(out, "{literal}")?,
@@ -860,12 +862,12 @@ impl Printf {
                         }
                     }
                     Err(e) => {
-                        out.flush()?;
-                        eprintln!(
+                        let diagnostic = format!(
                             "Error processing '{}': {}",
                             file_info.path().to_string_lossy(),
                             e
                         );
+                        result = result.map(|_| Some(diagnostic));
                         break;
                     }
                 },
@@ -884,12 +886,11 @@ impl Printf {
             matcher_io.quit();
             return;
         }
-        let _ = writeln!(
-            &mut stderr(),
+        matcher_io.report(format_args!(
             "{}: {}: {error}",
             crate::find::program_name(),
             path.display()
-        );
+        ));
         matcher_io.set_exit_code(1);
     }
 }
@@ -906,8 +907,10 @@ impl Matcher for Printf {
             )
         };
 
-        if let Err(error) = result {
-            self.handle_output_error(&error, matcher_io);
+        match result {
+            Ok(Some(diagnostic)) => matcher_io.report(diagnostic),
+            Ok(None) => {}
+            Err(error) => self.handle_output_error(&error, matcher_io),
         }
 
         true
@@ -1042,7 +1045,7 @@ mod tests {
     fn only_backslash_c_flushes_the_output() -> Result<(), Box<dyn Error>> {
         let abbbc = get_dir_entry_for("./test_data/simple", "abbbc");
 
-        for (format, expected) in [("%p\\n", Ok(())), ("%p\\c", Err(ErrorKind::StorageFull))] {
+        for (format, expected) in [("%p\\n", Ok(None)), ("%p\\c", Err(ErrorKind::StorageFull))] {
             let printf = Printf::new(format, None)?;
             assert_eq!(
                 printf

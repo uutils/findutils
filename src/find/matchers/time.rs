@@ -6,7 +6,6 @@
 
 use std::error::Error;
 use std::fs::{self, Metadata};
-use std::io::{stderr, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -63,16 +62,14 @@ impl NewerMatcher {
 }
 
 impl Matcher for NewerMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting modification time for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -151,18 +148,16 @@ impl NewerOptionMatcher {
 }
 
 impl Matcher for NewerOptionMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} and {:?} time for {}: {}",
                     self.x_option,
                     self.y_option,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -206,17 +201,15 @@ impl NewerTimeMatcher {
 }
 
 impl Matcher for NewerTimeMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.newer_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -296,14 +289,12 @@ impl Matcher for FileTimeMatcher {
         let start_time = get_time(matcher_io, self.today_start);
         match self.matches_impl(file_info, start_time) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.file_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -399,14 +390,12 @@ impl Matcher for FileAgeRangeMatcher {
         };
         match self.matches_impl(file_info, start_time) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.file_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -450,16 +439,14 @@ pub struct UsedMatcher {
 }
 
 impl Matcher for UsedMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting access and change times for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -506,6 +493,7 @@ mod tests {
     use std::fs;
     use std::fs::{File, OpenOptions};
     use std::io::Read;
+    use std::io::Write;
     use std::thread;
     use std::time::Duration;
     use tempfile::Builder;

@@ -26,11 +26,7 @@ pub struct Cache {
 ///
 /// This is only supported on Unix.
 #[cfg(unix)]
-use std::{
-    cell::RefCell,
-    io::{stderr, Write},
-    path::Path,
-};
+use std::{cell::RefCell, path::Path};
 
 #[cfg(unix)]
 pub fn get_file_system_type(path: &Path, cache: &RefCell<Option<Cache>>) -> UResult<String> {
@@ -103,19 +99,17 @@ impl FileSystemMatcher {
 
 impl Matcher for FileSystemMatcher {
     #[cfg(unix)]
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         use std::os::unix::fs::MetadataExt;
 
         // Reuse the metadata already cached on the entry (a single shared `statx` per entry)
         // rather than issuing a fresh `lstat`/`statx` here. With several `-fstype` clauses (as
         // `updatedb` builds) this turns N stats per file into one.
         let Ok(metadata) = file_info.metadata() else {
-            writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "Error getting filesystem type for {}",
                 file_info.path().to_string_lossy()
-            )
-            .unwrap();
+            ));
 
             return false;
         };
@@ -124,12 +118,10 @@ impl Matcher for FileSystemMatcher {
         if let Ok(result) = fs_type_for_dev(dev_id, &self.cache) {
             result == self.fs_text
         } else {
-            writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "Error getting filesystem type for {}",
                 file_info.path().to_string_lossy()
-            )
-            .unwrap();
+            ));
 
             false
         }
