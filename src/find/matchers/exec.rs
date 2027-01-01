@@ -125,8 +125,7 @@ impl SingleExecMatcher {
 impl Matcher for SingleExecMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         // Before the prompt, and before anything the command prints.
-        matcher_io.flush_output();
-        if matcher_io.should_quit() {
+        if !matcher_io.flush_output() {
             return false;
         }
         let (dir, path_to_file) = command_path(file_info, self.exec_in_parent_dir);
@@ -218,7 +217,10 @@ impl MultiExecMatcher {
     }
 
     fn run_command(&self, command: &mut argmax::Command, matcher_io: &mut MatcherIO) {
-        matcher_io.flush_output();
+        // Not should_quit(): a pending batch still runs after -quit.
+        if !matcher_io.flush_output() {
+            return;
+        }
         match command.status() {
             Ok(status) => {
                 if !status.success() {
