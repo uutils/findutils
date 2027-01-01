@@ -12,6 +12,14 @@ The goal is to be a full drop-in replacement of the original commands.
 At a terminal, `find` underlines the argument at fault in expression errors; see
 [Extensions](docs/src/extensions.md#rich-expression-diagnostics).
 
+## Installation
+
+Prebuilt binaries can be installed with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
+
+```
+cargo binstall findutils
+```
+
 ## Run the GNU testsuite on rust/findutils:
 
 ```
