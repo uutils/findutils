@@ -520,7 +520,9 @@ fn parse_date_str_to_timestamps(date_str: &str) -> Option<i128> {
     } else {
         date_str
     };
-    let zoned = parse_datetime::parse_datetime(date_str)
+    // parse_datetime() would use TimeZone::system().
+    let now = jiff::Timestamp::now().to_zoned_datetime(crate::local_time_zone());
+    let zoned = parse_datetime::parse_datetime_at_date(now, date_str)
         .ok()?
         .into_zoned()?;
     Some(zoned.timestamp().as_nanosecond())

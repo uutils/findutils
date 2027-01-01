@@ -97,7 +97,7 @@ impl Ls {
         metadata
             .modified()
             .ok()
-            .and_then(|t| format_date(t, now, jiff::tz::TimeZone::system()))
+            .and_then(|t| format_date(t, now, crate::local_time_zone()))
             .unwrap_or_default()
     }
 

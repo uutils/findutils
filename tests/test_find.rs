@@ -5209,3 +5209,55 @@ fn parenthesis_as_argument_before_closing(#[case] name: &str) {
         .no_stderr()
         .stdout_is(format!("{name}\n"));
 }
+
+#[test]
+#[cfg(unix)]
+fn find_does_not_read_relative_tz_as_file() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("noon");
+    File::create(&file).unwrap();
+    // 2001-09-10 12:00 UTC
+    filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(1_000_123_200, 0)).unwrap();
+    let zone = temp_dir.path().join("No-Such-Zone");
+    common::test_helpers::write_time_zone_file(&zone);
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(&["noon", "-newermt", "2001-09-10 11:00", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("12\n");
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(&["noon", "-newermt", "2001-09-10 13:00"])
+        .succeeds()
+        .no_output();
+    // An absolute path is not relative to the current directory.
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", &zone)
+        .args(&["noon", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("19\n");
+}
+
+#[rstest::rstest]
+#[case::name("Asia/Tokyo")]
+#[case::colon(":Asia/Tokyo")]
+#[case::relative_path("../zoneinfo/Asia/Tokyo")]
+#[cfg(unix)]
+fn find_accepts_time_zone_name_in_tz(#[case] tz: &str) {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("noon");
+    File::create(&file).unwrap();
+    // 2001-09-10 12:00 UTC
+    filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(1_000_123_200, 0)).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", tz)
+        .args(&["noon", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("21\n");
+}

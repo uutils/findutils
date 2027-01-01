@@ -162,6 +162,25 @@ fn test_locate_statistics_without_pattern_counts_glob_metachars() {
     assert!(stdout.contains("All Filenames: 2\n"), "{stdout}");
 }
 
+#[test]
+#[cfg(unix)]
+fn test_locate_statistics_does_not_read_relative_tz_as_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, b"\0LOCATE02\0\0/foo\0").unwrap();
+    common::test_helpers::write_time_zone_file(&dir.path().join("No-Such-Zone"));
+
+    let output = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .current_dir(dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(["--statistics", "--database=db"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(" +00:00\n"), "{stdout}");
+}
+
 #[rstest]
 #[case("emacs")]
 #[case("grep")]
