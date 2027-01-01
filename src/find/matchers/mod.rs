@@ -853,10 +853,11 @@ fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, conf
     if config.warnings_enabled && is_warnable_global_option(predicate) {
         if let Some(previous) = &config.last_non_option {
             eprintln!(
-                "find: warning: you have specified the global option {argument} after the argument \
+                "{}: warning: you have specified the global option {argument} after the argument \
                  {previous}, but global options are not positional, i.e., {argument} \
                  affects tests specified before it as well as those specified after it.  Please \
-                 specify global options before other arguments."
+                 specify global options before other arguments.",
+                super::program_name()
             );
         }
     }
@@ -899,7 +900,8 @@ fn build_matcher_tree(
         let argument = args[i];
         if matches!(argument, "-(" | "-)" | "-!" | "-,") {
             eprintln!(
-                "find: warning: operator '{argument}' (with leading dash '-') will no longer be accepted in future findutils releases!"
+                "{}: warning: operator '{argument}' (with leading dash '-') will no longer be accepted in future findutils releases!",
+                super::program_name()
             );
         }
         warn_if_global_option_follows_test(predicate, argument, config);
@@ -1017,7 +1019,8 @@ fn build_matcher_tree(
                 {
                     writeln!(
                         &mut stderr(),
-                        "find: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        "{}: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        super::program_name(),
                         args[i - 1]
                     )
                     .unwrap();
@@ -1036,7 +1039,8 @@ fn build_matcher_tree(
                 if args[i].ends_with('/') && args[i].chars().any(|c| c != '/') {
                     writeln!(
                         &mut stderr(),
-                        "find: warning: {} {} will not match anything because it ends with /.",
+                        "{}: warning: {} {} will not match anything because it ends with /.",
+                        super::program_name(),
                         args[i - 1],
                         args[i]
                     )
