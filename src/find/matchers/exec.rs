@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::io::{stderr, Write};
 use std::path::Path;
 use std::process::Command;
 
@@ -43,13 +42,12 @@ fn command_path(entry: &WalkEntry, in_parent: bool) -> (Option<&Path>, Cow<'_, P
 }
 
 /// Report that `executable` could not be run, in the same form as GNU find.
-fn report_run_error(executable: &str, error: &std::io::Error) {
-    let _ = writeln!(
-        &mut stderr(),
+fn report_run_error(executable: &str, error: &std::io::Error, matcher_io: &mut MatcherIO) {
+    matcher_io.report(format_args!(
         "{}: '{executable}': {}",
         crate::find::program_name(),
         strip_errno(error)
-    );
+    ));
 }
 
 /// Reject a relative `$PATH` entry, which GNU find refuses for
@@ -169,7 +167,7 @@ impl Matcher for SingleExecMatcher {
         match command.status() {
             Ok(status) => status.success(),
             Err(e) => {
-                report_run_error(&resolved_executable.to_string_lossy(), &e);
+                report_run_error(&resolved_executable.to_string_lossy(), &e, matcher_io);
                 false
             }
         }
@@ -228,7 +226,7 @@ impl MultiExecMatcher {
                 }
             }
             Err(e) => {
-                report_run_error(&self.executable, &e);
+                report_run_error(&self.executable, &e, matcher_io);
                 matcher_io.set_exit_code(1);
             }
         }
@@ -251,13 +249,11 @@ impl Matcher for MultiExecMatcher {
         *pending = match self.new_command(dir, path_to_file.as_os_str()) {
             Ok(command) => Some(command),
             Err(e) => {
-                matcher_io.flush_output();
-                let _ = writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Cannot fit a single argument {}: {}",
                     path_to_file.to_string_lossy(),
                     e
-                );
+                ));
                 matcher_io.set_exit_code(1);
                 None
             }

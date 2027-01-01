@@ -5,7 +5,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::fs::File;
-use std::io::{stderr, Write};
+use std::io::Write;
 
 use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry};
 
@@ -59,13 +59,11 @@ impl Printer {
                 matcher_io.quit();
                 return;
             }
-            writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "Error writing {:?} for {}",
                 file_info.path().to_string_lossy(),
                 e
-            )
-            .unwrap();
+            ));
             matcher_io.set_exit_code(1);
         }
     }

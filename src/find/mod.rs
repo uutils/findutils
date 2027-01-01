@@ -130,7 +130,7 @@ impl StandardDependencies {
         #[cfg(not(unix))]
         let tty = None;
 
-        // Show matches right away at a terminal, otherwise write them in blocks.
+        // Line-buffered at a terminal, otherwise written in blocks.
         let output: Rc<RefCell<dyn Write>> = if stdout().is_terminal() {
             Rc::new(RefCell::new(stdout()))
         } else {

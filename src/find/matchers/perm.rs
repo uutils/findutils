@@ -9,7 +9,6 @@
 //! even try.
 
 use std::error::Error;
-use std::io::{stderr, Write};
 #[cfg(unix)]
 use uucore::mode::{parse_numeric, parse_symbolic};
 
@@ -129,26 +128,19 @@ impl Matcher for PermMatcher {
                     .mode_bits_match(pattern, metadata.permissions().mode())
             }
             Err(e) => {
-                matcher_io.flush_output();
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting permissions for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
         }
     }
 
     #[cfg(not(unix))]
-    fn matches(&self, _dummy_file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        writeln!(
-            &mut stderr(),
-            "Permission matching not available on this platform!"
-        )
-        .unwrap();
+    fn matches(&self, _dummy_file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        matcher_io.report("Permission matching not available on this platform!");
         false
     }
 }

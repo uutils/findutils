@@ -236,6 +236,13 @@ impl<'a> MatcherIO<'a> {
         }
     }
 
+    /// Prints a diagnostic to stderr, after the output that precedes it. Must
+    /// not be called while standard output is borrowed.
+    fn report(&mut self, message: impl std::fmt::Display) {
+        self.flush_output();
+        let _ = writeln!(&mut stderr(), "{message}");
+    }
+
     /// Prompt the user and return whether they confirmed.  Delegates to
     /// `Dependencies::confirm` so that matchers stay testable without a real
     /// terminal — unit tests inject preset responses via `FakeDependencies`.

@@ -7,7 +7,7 @@
  * file that was distributed with this source code.
  */
 
-use std::io::{stderr, ErrorKind, Write};
+use std::io::ErrorKind;
 
 use super::{Matcher, MatcherIO, WalkEntry};
 
@@ -37,9 +37,8 @@ impl Matcher for DeleteMatcher {
             // parent directory was read is not an error, and -delete is true.
             Err(e) if e.kind() == ErrorKind::NotFound && matcher_io.ignore_readdir_race() => true,
             Err(e) => {
-                matcher_io.flush_output();
                 matcher_io.set_exit_code(1);
-                writeln!(&mut stderr(), "Failed to delete {path_str}: {e}").unwrap();
+                matcher_io.report(format_args!("Failed to delete {path_str}: {e}"));
                 false
             }
         }
