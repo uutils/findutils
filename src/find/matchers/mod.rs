@@ -228,12 +228,15 @@ impl<'a> MatcherIO<'a> {
     }
 
     /// Writes out the buffered standard output, so that it comes before
-    /// anything a command, a prompt or a diagnostic is about to print.
-    pub(super) fn flush_output(&mut self) {
+    /// anything a command, a prompt or a diagnostic is about to print. Returns
+    /// whether someone can still read it, i.e. `false` once the pipe is closed.
+    pub(super) fn flush_output(&mut self) -> bool {
         let result = self.deps.get_output().borrow_mut().flush();
-        if let Err(error) = result {
-            self.stdout_errors.clone().handle(&error, self);
-        }
+        let Err(error) = result else {
+            return true;
+        };
+        self.stdout_errors.clone().handle(&error, self);
+        error.kind() != std::io::ErrorKind::BrokenPipe
     }
 
     /// Prints a diagnostic to stderr, after the output that precedes it. Must

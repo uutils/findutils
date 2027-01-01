@@ -3835,23 +3835,40 @@ fn find_reports_stdout_write_error_once() {
     }
 }
 
-#[test]
+#[rstest::rstest]
+#[case::exec(&["-exec", "touch", "{file}", ";"])]
+#[case::exec_plus(&["-exec", "touch", "{file}", "{}", "+"])]
+#[case::execdir_plus(&["-execdir", "touch", "{file}", "{}", "+"])]
 #[cfg(unix)]
-fn find_stops_when_stdout_pipe_is_closed() {
+fn find_stops_when_stdout_pipe_is_closed(#[case] command: &[&str]) {
     let temp_dir = Builder::new().prefix("find_closed_pipe").tempdir().unwrap();
     let executed = temp_dir.path().join("executed");
+    let command: Vec<String> = command
+        .iter()
+        .map(|arg| arg.replace("{file}", executed.to_str().unwrap()))
+        .collect();
     for action in [&["-print"][..], &["-ls"], &["-printf", "%p\n"]] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         ucmd()
             .arg("test_data/simple")
             .args(action)
-            .args(&["-exec", "touch", executed.to_str().unwrap(), ";"])
+            .args(&command)
             .set_stdout(writer)
             .run()
             .no_stderr();
         assert!(!executed.exists(), "{action:?}");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn find_runs_pending_batch_after_quit() {
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-print"])
+        .args(&["-exec", "echo", "batch", "{}", "+", "-quit"])
+        .succeeds()
+        .stdout_only("test_data/simple\nbatch test_data/simple\n");
 }
 
 #[rstest::rstest]
