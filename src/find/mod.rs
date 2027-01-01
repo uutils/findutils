@@ -390,8 +390,8 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
             // the combination rather than producing arbitrary results.
             if config.interactive_exec {
                 return Err(From::from(
-                    "option -files0-from reading from standard input cannot be combined \
-                     with -ok, -okdir",
+                    "when -ok or -okdir is in use, the option -files0-from \
+                     cannot also read from standard input",
                 ));
             }
 

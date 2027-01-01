@@ -722,8 +722,8 @@ fn files0_stdin_with_ok_is_rejected() {
             .fails()
             .no_stdout()
             .stderr_contains(
-                "option -files0-from reading from standard input cannot be combined \
-                 with -ok, -okdir",
+                "when -ok or -okdir is in use, the option -files0-from \
+                 cannot also read from standard input",
             );
     }
 }
