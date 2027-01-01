@@ -1496,6 +1496,41 @@ mod tests {
         }
     }
 
+    // The ctime can't be set, so this moves the clock around it.
+    #[test]
+    fn daystart_counts_cmin_from_the_end_of_today() {
+        let dir = Builder::new().prefix("daystart").tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("file")).unwrap();
+        // Not available on all platforms, see find_ctime().
+        let Ok(ctime) = file.metadata().unwrap().changed() else {
+            return;
+        };
+        let midnight = jiff::Timestamp::try_from(ctime)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .tomorrow()
+            .unwrap()
+            .start_of_day()
+            .unwrap();
+        let midnight = SystemTime::try_from(midnight.timestamp()).unwrap();
+
+        let root = dir.path().to_str().unwrap();
+        for (now, args, expected) in [
+            (ctime, vec!["-daystart", "-cmin", "-1440"], "file\n"),
+            (midnight, vec!["-cmin", "-1440"], "file\n"),
+            (midnight, vec!["-daystart", "-cmin", "-1440"], ""),
+        ] {
+            let mut deps = FakeDependencies::new();
+            deps.set_time(now);
+            let mut all = vec!["find", root, "-type", "f"];
+            all.extend(&args);
+            all.extend(["-printf", "%f\n"]);
+
+            assert_eq!(find_main(&all, &deps), 0);
+            assert_eq!(deps.get_output_as_string(), expected, "{args:?}");
+        }
+    }
+
     #[test]
     fn find_size() {
         let deps = FakeDependencies::new();
