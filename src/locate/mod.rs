@@ -7,7 +7,7 @@ use std::{
     env,
     ffi::{CStr, CString},
     fs::{self, File},
-    io::{self, stderr, BufRead, BufReader, Read, Write},
+    io::{self, stderr, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -17,7 +17,8 @@ use itertools::Itertools;
 use onig::Regex;
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
-use uucore::i18n::UEncoding;
+use uucore::i18n::{get_ctype_encoding, UEncoding};
+use uucore::quoting_style::{escape_bytes, QuotingStyle};
 
 use crate::{find::matchers::RegexType, updatedb::DbFormat};
 
@@ -635,6 +636,7 @@ fn do_locate(args: &[&str]) -> LocateResult<()> {
             // without a search the statistics cover the whole database
             let limit = config.limit.filter(|_| !no_search);
             let stdout = io::stdout();
+            let terminal_encoding = stdout.is_terminal().then(get_ctype_encoding);
             let mut out = stdout.lock();
 
             // iterate over each given database
@@ -687,6 +689,11 @@ fn do_locate(args: &[&str]) -> LocateResult<()> {
                             {
                                 write_result = if config.null_bytes {
                                     write!(out, "{}\0", s.to_string_lossy())
+                                } else if let Some(encoding) = terminal_encoding {
+                                    // a file name must not control the terminal
+                                    let name =
+                                        escape_bytes(s.to_bytes(), QuotingStyle::LITERAL, encoding);
+                                    out.write_all(&name).and_then(|()| writeln!(out))
                                 } else {
                                     writeln!(out, "{}", s.to_string_lossy())
                                 };

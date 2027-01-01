@@ -31,6 +31,35 @@ fn test_locate_match() {
         .success();
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::terminal("C", &[], true, "/mnt/bell?osc?]0;title?end?????\r\n")]
+#[case::terminal_utf8("C.UTF-8", &[], true, "/mnt/bell?osc?]0;title?endé??\r\n")]
+#[case::terminal_null("C", &["--null"], true, "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}\u{fffd}\0")]
+#[case::pipe("C", &[], false, "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}\u{fffd}\n")]
+fn test_locate_control_characters(
+    #[case] locale: &str,
+    #[case] args: &[&str],
+    #[case] terminal: bool,
+    #[case] expected: &str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let name = "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}";
+    let content = [b"\0LOCATE02\0\0", name.as_bytes(), b"\x9b\0"].concat();
+    std::fs::write(&db, content).unwrap();
+
+    uutests::util::TestScenario::new("locate")
+        .cmd(env!("CARGO_BIN_EXE_locate"))
+        .args(args)
+        .arg(format!("--database={}", db.display()))
+        .arg("bell")
+        .env("LC_ALL", locale)
+        .terminal_simulation(terminal)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_locate_no_matches_basename() {
     Command::cargo_bin("locate")
