@@ -4596,6 +4596,48 @@ fn find_debug_option() {
         .stdout_does_not_contain("bogus");
 }
 
+#[test]
+fn find_help_and_version_are_not_hidden_by_a_later_error() {
+    // GNU find prints -help and -version as soon as it parses them, so an
+    // expression error after them does not win.
+    for option in ["-help", "--help"] {
+        ucmd()
+            .args(&["/definitely/not/here", "-prune", "-delete", option])
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("Usage: find");
+        ucmd()
+            .args(&["-files0-from", "/definitely/not/here", option])
+            .succeeds()
+            .no_stderr()
+            .stdout_contains("Usage: find");
+    }
+    for option in ["-version", "--version"] {
+        ucmd()
+            .args(&["/definitely/not/here", "-prune", "-delete", option])
+            .succeeds()
+            .no_stderr()
+            .stdout_contains(format!("find {}", env!("CARGO_PKG_VERSION")));
+        ucmd()
+            .args(&["-files0-from", "/definitely/not/here", option])
+            .succeeds()
+            .no_stderr()
+            .stdout_contains(format!("find {}", env!("CARGO_PKG_VERSION")));
+    }
+    // An error before -help still wins, as in GNU find.
+    ucmd()
+        .args(&["-bogus", "-help"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("unknown predicate");
+    // The -prune/-delete conflict is still reported without -help/-version.
+    ucmd()
+        .args(&["/definitely/not/here", "-prune", "-delete"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("The -delete action automatically turns on -depth");
+}
+
 /// Creates `depth` nested directories named `name`, each with an empty file,
 /// a link to it and a dangling one, and returns the last one. The path may get longer than
 /// what the system calls take.

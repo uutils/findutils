@@ -378,7 +378,13 @@ pub fn build_top_level_matcher(
 
     // -delete turns on -depth, under which -prune does nothing, so a -prune
     // meant to protect a directory from -delete would silently not.
-    if config.uses_delete && config.uses_prune && !config.explicit_depth {
+    // -help/-version win over this check, as GNU find prints them as soon as
+    // it parses the option.
+    if !(config.help_requested || config.version_requested)
+        && config.uses_delete
+        && config.uses_prune
+        && !config.explicit_depth
+    {
         return Err(From::from(
             "The -delete action automatically turns on -depth, but -prune does nothing when \
              -depth is in effect.  If you want to carry on anyway, just explicitly use the \

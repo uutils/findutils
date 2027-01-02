@@ -384,6 +384,16 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     // started.
     let matcher = matchers::build_top_level_matcher(&args[i..], &mut config)
         .map_err(|e| ParseError::shift(e, i))?;
+    // GNU find prints -help/-version as soon as it parses them, so an option
+    // that needs a later check (-files0-from, extra operands) cannot fail first.
+    if config.help_requested || config.version_requested {
+        return Ok(ParsedInfo {
+            matcher,
+            paths,
+            files0_paths: None,
+            config,
+        });
+    }
     let mut files0_paths = None;
     if let Some(name) = &config.files0_argument {
         if paths_given {
