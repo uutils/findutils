@@ -1370,6 +1370,38 @@ fn regex_type_parentheses(
         .stdout_only(fix_up_slashes(&format!("d/{expected}\n")));
 }
 
+#[rstest::rstest]
+fn regex_retry_limit_does_not_panic(#[values("C", "C.UTF-8")] locale: &str) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    // The first name needs more backtracking than Oniguruma allows.
+    File::create(temp_dir.path().join("d").join("-".repeat(60))).unwrap();
+    File::create(temp_dir.path().join("d/--------z")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("LC_ALL", locale)
+        .args(&["d", "-sorted", "-regex", ".*-.*-.*-.*-.*-.*-.*-.*-z"])
+        .succeeds()
+        .no_stderr()
+        .stdout_only(fix_up_slashes("d/--------z\n"));
+}
+
+#[rstest::rstest]
+fn regex_must_match_the_whole_path(#[values("C", "C.UTF-8")] locale: &str) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    File::create(temp_dir.path().join("d/f1")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("LC_ALL", locale)
+        .args(&["d", "-regex"])
+        .arg(fix_up_regex_slashes(".*/f"))
+        .succeeds()
+        .no_output();
+}
+
 // In the C locale every byte is a character, even in a valid UTF-8 sequence.
 // APFS rejects non-UTF-8 filenames.
 #[cfg(all(unix, not(target_vendor = "apple")))]
