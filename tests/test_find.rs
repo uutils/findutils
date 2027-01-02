@@ -4261,6 +4261,55 @@ fn find_ok_accepts_y_variants() {
 }
 
 #[test]
+fn find_ok_leaves_the_rest_of_stdin() {
+    // Each prompt takes one line. What follows belongs to whoever reads next.
+    let temp_dir = Builder::new().tempdir().unwrap();
+    let path = temp_dir.path().join("answers");
+    fs::write(&path, b"n\ny\nrest\n").unwrap();
+    // The clone shares the file offset with find's stdin.
+    let mut answers = File::open(&path).unwrap();
+
+    ucmd()
+        .args(&[
+            "test_data/simple/abbbc",
+            "test_data/simple/subdir/ABBBC",
+            "-ok",
+            "echo",
+            "{}",
+            ";",
+        ])
+        .set_stdin(answers.try_clone().unwrap())
+        .succeeds()
+        .stdout_contains("ABBBC")
+        .stdout_does_not_contain("abbbc");
+
+    let mut rest = String::new();
+    answers.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "rest\n");
+}
+
+#[test]
+fn find_ok_accepts_answers_that_are_not_utf8() {
+    // "yés" in Latin-1: only the leading 'y' matters.
+    ucmd()
+        .args(&["test_data/simple/abbbc", "-ok", "echo", "{}", ";"])
+        .pipe_in(b"y\xe9s\n" as &[u8])
+        .succeeds()
+        .stdout_contains("abbbc");
+}
+
+#[test]
+#[cfg(unix)]
+fn find_ok_declines_when_stdin_cannot_be_read() {
+    ucmd()
+        .args(&["test_data/simple/abbbc", "-ok", "echo", "{}", ";"])
+        .set_stdin(File::open("test_data").unwrap())
+        .succeeds()
+        .stderr_contains("< echo")
+        .no_stdout();
+}
+
+#[test]
 fn find_okdir_yes_runs_command() {
     // -okdir should run the command in the file's parent directory.
     ucmd()
