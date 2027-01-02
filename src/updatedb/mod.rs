@@ -211,6 +211,10 @@ impl Iterator for Frcoder<'_> {
         if self.reader.read_until(b'\0', &mut path).ok()? == 0 {
             return None;
         }
+        // the delimiter must not count as shared, or a repeated path is written without it
+        if path.last() == Some(&b'\0') {
+            path.pop();
+        }
 
         let prefix = path
             .iter()
@@ -231,6 +235,7 @@ impl Iterator for Frcoder<'_> {
         }
 
         out.extend(path.iter().skip(prefix));
+        out.push(b'\0');
 
         self.prefix = prefix;
         self.prev = Some(path);
