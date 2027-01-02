@@ -690,7 +690,17 @@ fn xargs_replacement_defers_command_limits_until_input() {
 
 #[test]
 fn xargs_exec() {
+    check_exec_stdin(&[]);
+}
+
+#[test]
+fn xargs_arg_file_dash() {
+    check_exec_stdin(&["-a", "-"]);
+}
+
+fn check_exec_stdin(options: &[&str]) {
     let result = ucmd()
+        .args(options)
         .args(&[
             "-n2",
             &path_to_testing_commandline(),
