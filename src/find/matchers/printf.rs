@@ -35,7 +35,12 @@ struct Flags {
     zero: bool,
 }
 
-const CTIME_FORMAT: &str = "%a %b %e %H:%M:%S.%9f0 %Y";
+const CTIME_FORMAT: &str = "%a %b %e %H:%M:%S.%9f0 %-Y";
+
+fn format_strftime(zoned: &jiff::ZonedDateTime, format: &str) -> Result<String, jiff::Error> {
+    let config = jiff::fmt::strtime::Config::new().custom(jiff::fmt::strtime::PosixCustom::new());
+    jiff::fmt::strtime::BrokenDownTime::from(zoned).to_string_with_config(&config, format)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum TimeFormat {
@@ -65,10 +70,7 @@ impl TimeFormat {
             Self::Strftime(format) => {
                 let zoned =
                     jiff::Timestamp::try_from(time)?.to_zoned_datetime(crate::local_time_zone());
-                let config = jiff::fmt::strtime::Config::new()
-                    .custom(jiff::fmt::strtime::PosixCustom::new());
-                jiff::fmt::strtime::BrokenDownTime::from(&zoned)
-                    .to_string_with_config(&config, format)?
+                format_strftime(&zoned, format)?
             }
         };
 
@@ -276,15 +278,21 @@ impl FormatStringParser<'_> {
         }
         match self.advance_one()? {
             '@' => Ok(TimeFormat::SinceEpoch),
-            '+' => Ok(TimeFormat::Strftime("%Y-%m-%d+%H:%M:%S.%9f0".to_string())),
+            // jiff zero-pads %Y, %G, %F and %c's year to four digits, whereas
+            // glibc's strftime does not pad years before 1000.
+            '+' => Ok(TimeFormat::Strftime("%-Y-%m-%d+%H:%M:%S.%9f0".to_string())),
             'S' => Ok(TimeFormat::Strftime("%S.%9f0".to_string())),
             // Like %S, the seconds of %T and %X carry the same fraction.
             'T' | 'X' => Ok(TimeFormat::Strftime("%H:%M:%S.%9f0".to_string())),
+            'Y' => Ok(TimeFormat::Strftime("%-Y".to_string())),
+            'G' => Ok(TimeFormat::Strftime("%-G".to_string())),
+            'F' => Ok(TimeFormat::Strftime("%-Y-%m-%d".to_string())),
+            'c' => Ok(TimeFormat::Strftime("%a %b %e %H:%M:%S %-Y".to_string())),
             // The conversions of glibc's strftime. Others (jiff has extras
             // such as %q and %f) are printed as written, like GNU find.
-            c @ ('a' | 'A' | 'b' | 'B' | 'c' | 'C' | 'd' | 'D' | 'e' | 'F' | 'g' | 'G' | 'h'
-            | 'H' | 'I' | 'j' | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 's'
-            | 't' | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z' | '%') => {
+            c @ ('a' | 'A' | 'b' | 'B' | 'C' | 'd' | 'D' | 'e' | 'g' | 'h' | 'H' | 'I' | 'j'
+            | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 's' | 't' | 'u' | 'U'
+            | 'V' | 'w' | 'W' | 'x' | 'y' | 'z' | 'Z' | '%') => {
                 Ok(TimeFormat::Strftime(format!("%{c}")))
             }
             c => Ok(TimeFormat::Literal(format!("%{c}"))),
@@ -1936,5 +1944,98 @@ mod tests {
             .apply(far_future)
             .is_err());
         assert!(TimeFormat::Strftime("%".to_string()).apply(now).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_time_format_years_before_1000_not_zero_padded() {
+        let format_directive_time = |spec: &str, time: SystemTime| -> String {
+            match FormatString::parse(spec).unwrap().components.as_slice() {
+                [FormatComponent::Directive {
+                    directive: FormatDirective::ModificationTime(tf),
+                    ..
+                }] => tf.apply(time).unwrap().into_owned(),
+                other => panic!("unexpected components for {spec}: {other:?}"),
+            }
+        };
+
+        let dec_999 = jiff::civil::date(999, 12, 31)
+            .at(0, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
+        let dec_999_time = SystemTime::try_from(dec_999.timestamp()).unwrap();
+
+        assert_eq!(format_directive_time("%TY", dec_999_time), "999");
+        assert_eq!(format_directive_time("%TF", dec_999_time), "999-12-31");
+        assert_eq!(
+            format_directive_time("%Tc", dec_999_time),
+            "Tue Dec 31 00:00:00 999"
+        );
+        assert_eq!(
+            format_directive_time("%T+", dec_999_time),
+            "999-12-31+00:00:00.0000000000"
+        );
+        assert_eq!(
+            format_directive_time("%t", dec_999_time),
+            "Tue Dec 31 00:00:00.0000000000 999"
+        );
+
+        let jun_999 = jiff::civil::date(999, 6, 15)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
+        let jun_999_time = SystemTime::try_from(jun_999.timestamp()).unwrap();
+        assert_eq!(format_directive_time("%TG", jun_999_time), "999");
+
+        let year_5 = jiff::civil::date(5, 1, 2)
+            .at(3, 4, 5, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
+        let year_5_time = SystemTime::try_from(year_5.timestamp()).unwrap();
+        assert_eq!(format_directive_time("%TY", year_5_time), "5");
+        assert_eq!(format_directive_time("%TF", year_5_time), "5-01-02");
+    }
+
+    #[test]
+    fn test_strftime_years_before_1000_cross_platform() {
+        let format_spec = |spec: &str, zoned: &jiff::ZonedDateTime| -> String {
+            match FormatString::parse(spec).unwrap().components.as_slice() {
+                [FormatComponent::Directive {
+                    directive: FormatDirective::ModificationTime(TimeFormat::Strftime(fmt)),
+                    ..
+                }] => format_strftime(zoned, fmt).unwrap(),
+                other => panic!("unexpected components for {spec}: {other:?}"),
+            }
+        };
+
+        let dec_999 = jiff::civil::date(999, 12, 31)
+            .at(0, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
+        assert_eq!(format_spec("%TY", &dec_999), "999");
+        assert_eq!(format_spec("%TF", &dec_999), "999-12-31");
+        assert_eq!(format_spec("%Tc", &dec_999), "Tue Dec 31 00:00:00 999");
+        assert_eq!(
+            format_spec("%T+", &dec_999),
+            "999-12-31+00:00:00.0000000000"
+        );
+        assert_eq!(
+            format_spec("%t", &dec_999),
+            "Tue Dec 31 00:00:00.0000000000 999"
+        );
+
+        let jun_999 = jiff::civil::date(999, 6, 15)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
+        assert_eq!(format_spec("%TG", &jun_999), "999");
+
+        let y2000 = jiff::civil::date(2000, 1, 15)
+            .at(9, 30, 21, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap();
+        assert_eq!(format_spec("%TY", &y2000), "2000");
+        assert_eq!(format_spec("%TF", &y2000), "2000-01-15");
+        assert_eq!(format_spec("%Tc", &y2000), "Sat Jan 15 09:30:21 2000");
     }
 }
