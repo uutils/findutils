@@ -15,7 +15,7 @@ use std::{
 
 use clap::{
     builder::{PossibleValuesParser, TypedValueParser},
-    crate_version, value_parser, Arg, ArgAction, ArgMatches, Command,
+    value_parser, Arg, ArgAction, ArgMatches, Command,
 };
 use uucore::error::{strip_errno, UResult, USimpleError};
 
@@ -109,7 +109,8 @@ impl Display for DbFormat {
 
 fn uu_app() -> Command {
     Command::new("updatedb")
-        .version(crate_version!())
+        .version(crate::VERSION)
+        .about("Update a file name database (part of uutils)")
         .arg(
             Arg::new("findoptions")
                 .long("findoptions")
