@@ -1441,6 +1441,8 @@ fn process_input_parallel(
 
 fn parse_delimiter(s: &str) -> Result<u8, String> {
     match s.strip_prefix('\\') {
+        Some("") => Ok(b'\\'),
+        Some("x") => Ok(0),
         Some(hex) if hex.starts_with('x') => {
             u8::from_str_radix(&hex[1..], 16).map_err(|e| format!("Invalid hex sequence: {e}"))
         }
@@ -2608,6 +2610,8 @@ mod tests {
 
     #[test]
     fn test_delimiter_parsing() {
+        assert_eq!(parse_delimiter("\\x").unwrap(), 0);
+        assert_eq!(parse_delimiter("\\").unwrap(), b'\\');
         assert_eq!(parse_delimiter("a").unwrap(), b'a');
         assert_eq!(parse_delimiter("\\x61").unwrap(), b'a');
         assert_eq!(parse_delimiter("\\x00061").unwrap(), b'a');
@@ -2623,8 +2627,7 @@ mod tests {
         assert!(parse_delimiter("\\0400").is_err());
         assert!(parse_delimiter("\\8").is_err());
         assert!(parse_delimiter("\\09").is_err());
-        assert!(parse_delimiter("\\x").is_err());
-        assert!(parse_delimiter("\\").is_err());
+        assert!(parse_delimiter("\\xg").is_err());
         assert!(parse_delimiter("abc").is_err());
     }
 

@@ -1464,11 +1464,14 @@ fn xargs_arg_file_starting_with_dash(#[case] opt: &str) {
         .stdout_is("hello\n");
 }
 
-#[test]
-fn xargs_delimiter_dash() {
+#[rstest::rstest]
+#[case("-", "a-b-c")]
+#[case(r"\", r"a\b\c")]
+#[case(r"\x", "a\0b\0c")]
+fn xargs_single_byte_delimiters(#[case] delimiter: &str, #[case] input: &'static str) {
     ucmd()
-        .args(&["-d", "-", "echo"])
-        .pipe_in("a-b-c")
+        .args(&["-d", delimiter, "echo"])
+        .pipe_in(input)
         .succeeds()
         .stdout_is("a b c\n");
 }
