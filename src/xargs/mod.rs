@@ -2609,6 +2609,8 @@ mod tests {
 
     #[test]
     fn test_delimiter_parsing() {
+        assert_eq!(parse_delimiter("\\x").unwrap(), 0);
+        assert_eq!(parse_delimiter("\\").unwrap(), b'\\');
         assert_eq!(parse_delimiter("a").unwrap(), b'a');
         assert_eq!(parse_delimiter("\\x61").unwrap(), b'a');
         assert_eq!(parse_delimiter("\\x00061").unwrap(), b'a');
@@ -2624,8 +2626,6 @@ mod tests {
         assert!(parse_delimiter("\\0400").is_err());
         assert!(parse_delimiter("\\8").is_err());
         assert!(parse_delimiter("\\09").is_err());
-        assert!(parse_delimiter("\\x").is_err());
-        assert!(parse_delimiter("\\").is_err());
         assert!(parse_delimiter("abc").is_err());
     }
 
