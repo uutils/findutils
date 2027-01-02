@@ -113,15 +113,44 @@ impl Ls {
         self
     }
 
-    #[cfg(unix)]
     fn print(
         &self,
         file_info: &WalkEntry,
         metadata: &Metadata,
         matcher_io: &mut MatcherIO,
         mut out: impl Write,
-        print_error_message: bool,
+        to_file: bool,
     ) {
+        let now = matcher_io.now();
+        let result = if to_file {
+            // Batch the fields of one -fls entry, but keep it visible to a following -exec.
+            let mut line = Vec::with_capacity(128);
+            Self::write_entry(file_info, metadata, now, &mut line)
+                .and_then(|()| out.write_all(&line))
+        } else {
+            Self::write_entry(file_info, metadata, now, out)
+        };
+        if let Err(e) = result {
+            if to_file {
+                matcher_io.report(format_args!(
+                    "Error writing {:?} for {}",
+                    file_info.path().to_string_lossy(),
+                    e
+                ));
+                matcher_io.set_exit_code(1);
+            } else {
+                self.stdout_errors.handle(&e, matcher_io);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_entry(
+        file_info: &WalkEntry,
+        metadata: &Metadata,
+        now: SystemTime,
+        mut out: impl Write,
+    ) -> std::io::Result<()> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
         let inode_number = metadata.ino();
@@ -143,7 +172,7 @@ impl Ls {
         } else {
             metadata.size().to_string()
         };
-        let last_modified = Self::format_last_modified(metadata, matcher_io.now());
+        let last_modified = Self::format_last_modified(metadata, now);
         let mut path = file_info.path().to_string_lossy().into_owned();
         if file_info.file_type().is_symlink() {
             if let Ok(target) = file_info.read_link() {
@@ -152,7 +181,7 @@ impl Ls {
             }
         }
 
-        match writeln!(
+        writeln!(
             out,
             "{:>9} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
             inode_number,
@@ -164,32 +193,16 @@ impl Ls {
             size,
             last_modified,
             path,
-        ) {
-            Ok(_) => {}
-            Err(e) => {
-                if print_error_message {
-                    matcher_io.report(format_args!(
-                        "Error writing {:?} for {}",
-                        file_info.path().to_string_lossy(),
-                        e
-                    ));
-                    matcher_io.set_exit_code(1);
-                } else {
-                    self.stdout_errors.handle(&e, matcher_io);
-                }
-            }
-        }
+        )
     }
 
     #[cfg(not(unix))]
-    fn print(
-        &self,
+    fn write_entry(
         file_info: &WalkEntry,
         metadata: &Metadata,
-        matcher_io: &mut MatcherIO,
+        now: SystemTime,
         mut out: impl Write,
-        print_error_message: bool,
-    ) {
+    ) -> std::io::Result<()> {
         // Non-Unix targets (Windows, wasm, ...) don't expose inode, owner,
         // group or Unix permission bits, so those columns are left blank.
         let inode_number = 0;
@@ -217,10 +230,10 @@ impl Ls {
         let hard_links = 0;
         let user = 0;
         let group = 0;
-        let last_modified = Self::format_last_modified(metadata, matcher_io.now());
+        let last_modified = Self::format_last_modified(metadata, now);
         let path = file_info.path().to_string_lossy();
 
-        match writeln!(
+        writeln!(
             out,
             "{:>9} {:>6} {:<10} {:>3} {:<8} {:<8} {:>8} {} {}",
             inode_number,
@@ -232,21 +245,7 @@ impl Ls {
             size,
             last_modified,
             path,
-        ) {
-            Ok(_) => {}
-            Err(e) => {
-                if print_error_message {
-                    matcher_io.report(format_args!(
-                        "Error writing {:?} for {}",
-                        file_info.path().to_string_lossy(),
-                        e
-                    ));
-                    matcher_io.set_exit_code(1);
-                } else {
-                    self.stdout_errors.handle(&e, matcher_io);
-                }
-            }
-        }
+        )
     }
 }
 
@@ -283,11 +282,47 @@ impl Matcher for Ls {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, Write};
     use std::time::{Duration, UNIX_EPOCH};
 
     use jiff::tz::TimeZone;
 
-    use super::format_date;
+    use super::{format_date, Ls};
+    use crate::find::matchers::tests::get_dir_entry_for;
+    use crate::find::tests::FakeDependencies;
+
+    #[test]
+    fn fls_writes_a_complete_entry_at_once() {
+        #[derive(Default)]
+        struct CountingWriter {
+            writes: usize,
+            bytes: Vec<u8>,
+        }
+
+        impl Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.write(buf)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let entry = get_dir_entry_for("test_data/simple", "abbbc");
+        let deps = FakeDependencies::new();
+        let mut out = CountingWriter::default();
+        Ls::new(None).print(
+            &entry,
+            entry.metadata().unwrap(),
+            &mut deps.new_matcher_io(),
+            &mut out,
+            true,
+        );
+        assert_eq!(out.writes, 1);
+        assert!(out.bytes.ends_with(b"abbbc\n"));
+    }
 
     #[test]
     fn date_shows_year_outside_recent_window() {

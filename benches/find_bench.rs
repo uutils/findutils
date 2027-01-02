@@ -6,8 +6,8 @@
 
 //! End-to-end benchmarks for `find`, run through the real `find_main` entry
 //! point so they exercise argument parsing, the matcher tree and the directory
-//! walk together. Output is sent to a sink so the benchmarks measure the work
-//! `find` does rather than terminal I/O.
+//! walk together. Standard output goes to a sink. The -fls benchmark writes to
+//! a real file so it also measures the cost of issuing writes.
 
 use std::cell::RefCell;
 use std::io::{self, Write};
@@ -155,6 +155,13 @@ fn bench_e2e(c: &mut Criterion) {
     // -printf with several directives exercises the formatter.
     group.bench_function("printf", |b| {
         b.iter(|| run(black_box(&[dir, "-type", "f", "-printf", "%p %s %y\\n"])));
+    });
+    // Keep the listing outside the directory being walked.
+    let output_dir = tempfile::tempdir().unwrap();
+    let listing = output_dir.path().join("listing");
+    let listing = listing.to_str().unwrap();
+    group.bench_function("fls", |b| {
+        b.iter(|| run(black_box(&[dir, "-fls", listing])));
     });
 
     group.finish();
