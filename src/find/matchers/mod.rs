@@ -310,11 +310,11 @@ pub trait Matcher: 'static {
         false
     }
 
-    /// Called after processing a starting point or a group of consecutive
+    /// Called when the walk leaves a starting point or a group of consecutive
     /// entries with the same parent so `-execdir` can flush its pending batch.
     fn finished_dir(&self, _matcher_io: &mut MatcherIO) {}
 
-    /// Notification that find has finished processing all directories -
+    /// Notification that find has finished walking a starting point -
     /// allowing for any cleanup that isn't suitable for destructors (e.g.
     /// blocking calls, I/O etc.)
     fn finished(&self, _matcher_io: &mut MatcherIO) {}

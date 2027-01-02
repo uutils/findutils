@@ -270,9 +270,8 @@ impl Matcher for MultiExecMatcher {
     }
 
     fn finished(&self, matcher_io: &mut MatcherIO) {
-        if !self.exec_in_parent_dir {
-            self.flush(matcher_io);
-        }
+        // -execdir batches too, so that they keep their place among -exec ones.
+        self.flush(matcher_io);
     }
 
     fn has_side_effects(&self) -> bool {

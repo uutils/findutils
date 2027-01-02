@@ -670,22 +670,19 @@ fn process_dir(
 
                 // A starting point gets its own -execdir batch, even when
                 // it shares a working directory with its children (e.g. /).
+                // It stays pending until another entry is reached, so that it
+                // does not run ahead of an earlier -exec batch.
                 let new_dir = if entry.depth() == 0 {
                     None
                 } else {
                     entry.path().parent()
                 };
                 if new_dir != current_dir.as_deref() {
-                    if current_dir.is_some() {
-                        matcher.finished_dir(&mut matcher_io);
-                    }
+                    matcher.finished_dir(&mut matcher_io);
                     current_dir = new_dir.map(std::path::Path::to_path_buf);
                 }
 
                 matcher.matches(&entry, &mut matcher_io);
-                if entry.depth() == 0 {
-                    matcher.finished_dir(&mut matcher_io);
-                }
                 match matcher_io.exit_code() {
                     0 => {}
                     code => ret = code,
@@ -705,7 +702,9 @@ fn process_dir(
     }
 
     let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
-    if current_dir.is_some() {
+    // The last directory's -execdir batch goes first. A starting point that is
+    // still pending, or anything left by -quit, runs in expression order.
+    if current_dir.is_some() && !*quit {
         matcher.finished_dir(&mut matcher_io);
     }
     matcher.finished(&mut matcher_io);
