@@ -284,6 +284,50 @@ impl StdoutErrors {
     }
 }
 
+/// The output file of `-fprint` and friends.
+pub struct OutputFile {
+    file: File,
+    /// The path as given on the command line, for diagnostics.
+    path: PathBuf,
+    /// Whether a failed write was reported, shared by all the actions that
+    /// write to this file.
+    reported: Rc<Cell<bool>>,
+}
+
+impl OutputFile {
+    fn new(file: File, path: impl Into<PathBuf>) -> Self {
+        Self {
+            file,
+            path: path.into(),
+            reported: Rc::default(),
+        }
+    }
+
+    /// Another handle on the same file, which an action names as `path`.
+    fn try_clone_as(&self, path: &str) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+            path: path.into(),
+            reported: self.reported.clone(),
+        })
+    }
+
+    /// Handles a failed write. It is reported once per file and makes find exit
+    /// with status 1. Unlike a closed standard output, a closed pipe does not
+    /// end the walk: the other actions can still do their work.
+    fn handle_error(&self, error: &io::Error, matcher_io: &mut MatcherIO) {
+        if !self.reported.replace(true) {
+            matcher_io.report(format_args!(
+                "{}: '{}': {}",
+                crate::find::program_name(),
+                self.path.display(),
+                strip_errno(error)
+            ));
+        }
+        matcher_io.set_exit_code(1);
+    }
+}
+
 /// A basic interface that can be used to determine whether a directory entry
 /// is what's being searched for. To a first order approximation, find consists
 /// of building a chain of Matcher objects, and then walking a directory tree,
@@ -568,8 +612,8 @@ fn parse_str_to_newer_args(input: &str) -> Option<(String, String)> {
 /// one cursor.
 fn get_or_create_file(
     path: &str,
-    output_files: &mut HashMap<FileInformation, File>,
-) -> Result<Option<File>, Box<dyn Error>> {
+    output_files: &mut HashMap<FileInformation, OutputFile>,
+) -> Result<Option<OutputFile>, Box<dyn Error>> {
     if path == "/dev/stdout" {
         return Ok(None);
     }
@@ -585,19 +629,20 @@ fn get_or_create_file(
             std::io::stderr().as_handle().try_clone_to_owned()?
         };
         #[cfg(any(unix, windows))]
-        return Ok(Some(handle.into()));
+        return Ok(Some(OutputFile::new(handle.into(), path)));
     }
     // Truncating a file again is harmless: nothing is written while parsing.
     let file = name_file(path, File::create(path).map_err(Into::into))?;
     let identity = FileInformation::from_file(&file)?;
     if let Some(shared) = output_files.get(&identity) {
-        return Ok(Some(shared.try_clone()?));
+        return Ok(Some(shared.try_clone_as(path)?));
     }
+    let output = OutputFile::new(file, path);
     // WASI cannot duplicate handles; a lone output file must still work there.
-    if let Ok(shared) = file.try_clone() {
+    if let Ok(shared) = output.try_clone_as(path) {
         output_files.insert(identity, shared);
     }
-    Ok(Some(file))
+    Ok(Some(output))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
@@ -903,7 +948,7 @@ fn build_matcher_tree(
     args: &[&str],
     config: &mut Config,
     regex_type: &mut RegexType,
-    output_files: &mut HashMap<FileInformation, File>,
+    output_files: &mut HashMap<FileInformation, OutputFile>,
     arg_index: usize,
     mut open_bracket: Option<usize>,
 ) -> Result<(usize, Box<dyn Matcher>), Box<dyn Error>> {
@@ -979,10 +1024,9 @@ fn build_matcher_tree(
                 // Args + 2: format string
                 i += 1;
                 let file = get_or_create_file(args[i], output_files)?;
-                let output_path = PathBuf::from(args[i]);
                 i += 1;
                 Some(
-                    Printf::new(args[i], file.map(|file| (file, output_path)))?
+                    Printf::new(args[i], file)?
                         .with_stdout_errors(config.stdout_errors.clone())
                         .into_box(),
                 )
@@ -1013,7 +1057,7 @@ fn build_matcher_tree(
 
                 let file = get_or_create_file(args[i], output_files)?;
                 Some(
-                    Ls::new(file)
+                    Ls::new(file.map(|output| output.file))
                         .with_stdout_errors(config.stdout_errors.clone())
                         .into_box(),
                 )
@@ -2528,9 +2572,9 @@ mod tests {
         .unwrap();
 
         // Both handles move the same cursor.
-        first.write_all(b"one ").unwrap();
-        second.write_all(b"two ").unwrap();
-        first.write_all(b"three").unwrap();
+        first.file.write_all(b"one ").unwrap();
+        second.file.write_all(b"two ").unwrap();
+        first.file.write_all(b"three").unwrap();
         assert_eq!(
             fs::read("test_data/get_or_create_file_test").unwrap(),
             b"one two three"
