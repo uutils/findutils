@@ -1931,7 +1931,7 @@ mod tests {
             }]
         );
         let now = SystemTime::UNIX_EPOCH;
-        let far_future = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300_000_000_000);
+        let far_future = SystemTime::UNIX_EPOCH + std::time::Duration::from_mins(5_000_000_000);
         assert!(TimeFormat::Strftime("%Y".to_string())
             .apply(far_future)
             .is_err());
