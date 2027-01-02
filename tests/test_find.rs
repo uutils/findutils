@@ -2730,6 +2730,47 @@ fn find_with_user_predicate() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_with_user_and_group_numeric_id_leading_blanks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = Builder::new().prefix("find_user_group_").tempdir().unwrap();
+    let file_path = temp_dir.path().join("file");
+    File::create(&file_path).unwrap();
+    let meta = file_path.metadata().unwrap();
+    let uid = meta.uid();
+    let gid = meta.gid();
+    let file_str = file_path.to_string_lossy().into_owned();
+    let expected = format!("{file_str}\n");
+
+    for (pred, id, error) in [
+        ("-user", uid, "invalid user name or UID argument to -user"),
+        (
+            "-group",
+            gid,
+            "invalid group name or GID argument to -group",
+        ),
+    ] {
+        for arg in [format!(" {id}"), format!("\t  {id}")] {
+            ucmd()
+                .args(&[file_str.as_str(), pred, arg.as_str()])
+                .succeeds()
+                .stdout_is(&expected)
+                .no_stderr();
+        }
+
+        // Trailing blanks, blanks only, and negative numbers must still be rejected.
+        for bad in [format!(" {id} "), " ".to_string(), " -1".to_string()] {
+            ucmd()
+                .args(&[file_str.as_str(), pred, bad.as_str()])
+                .fails()
+                .stderr_contains(format!("{error}: '{bad}'"))
+                .no_stdout();
+        }
+    }
+}
+
+#[test]
 fn find_with_nouser_predicate() {
     ucmd()
         .args(&["test_data", "-nouser"])
@@ -2878,6 +2919,180 @@ fn find_newer_xy() {
         .stderr_only(format!(
             "{PROGRAM}: This system does not provide a way to find the birth time of a file.\n"
         ));
+}
+
+#[test]
+#[cfg(unix)]
+fn find_newer_uses_reference_time_selected_by_y() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = Builder::new()
+        .prefix("find_newer_reference_")
+        .tempdir()
+        .unwrap();
+    let candidate = dir.path().join("candidate");
+    let reference = dir.path().join("reference");
+    File::create(&candidate).unwrap();
+    File::create(&reference).unwrap();
+
+    let candidate_time = filetime::FileTime::from_unix_time(946_684_802, 0);
+    let reference_time = filetime::FileTime::from_unix_time(946_684_801, 0);
+    filetime::set_file_times(&candidate, candidate_time, candidate_time).unwrap();
+    filetime::set_file_times(&reference, reference_time, reference_time).unwrap();
+
+    for (option, should_print) in [
+        ("-newer", true),
+        ("-anewer", true),
+        ("-cnewer", true),
+        ("-newerac", false),
+        ("-newermc", false),
+    ] {
+        assert_newer_result(&candidate, option, &reference, should_print);
+    }
+
+    let reference_metadata = reference.metadata().unwrap();
+    let after_reference_change = filetime::FileTime::from_unix_time(
+        reference_metadata.ctime() + 10,
+        reference_metadata.ctime_nsec() as u32,
+    );
+    filetime::set_file_times(&candidate, after_reference_change, after_reference_change).unwrap();
+    assert_newer_result(&candidate, "-newermc", &reference, true);
+
+    // Changing mtime does not make the candidate's ctime old.
+    let old_mtime = filetime::FileTime::from_unix_time(631_152_000, 0);
+    filetime::set_file_times(&candidate, old_mtime, old_mtime).unwrap();
+    for option in ["-cnewer", "-newercm"] {
+        assert_newer_result(&candidate, option, &reference, true);
+    }
+}
+
+fn assert_newer_result(candidate: &Path, option: &str, reference: &Path, should_print: bool) {
+    let printed = format!("{}\n", candidate.display());
+    ucmd()
+        .arg(candidate)
+        .arg(option)
+        .arg(reference)
+        .arg("-print")
+        .succeeds()
+        .no_stderr()
+        .stdout_only(if should_print { &printed } else { "" });
+}
+
+#[test]
+fn find_newer_distinguishes_access_and_modification_times() {
+    let dir = Builder::new()
+        .prefix("find_newer_distinct_")
+        .tempdir()
+        .unwrap();
+    let candidate = dir.path().join("candidate");
+    let reference = dir.path().join("reference");
+    File::create(&candidate).unwrap();
+    File::create(&reference).unwrap();
+
+    let base = 946_684_800;
+    filetime::set_file_times(
+        &candidate,
+        filetime::FileTime::from_unix_time(base + 200, 0),
+        filetime::FileTime::from_unix_time(base + 300, 0),
+    )
+    .unwrap();
+    filetime::set_file_times(
+        &reference,
+        filetime::FileTime::from_unix_time(base + 350, 0),
+        filetime::FileTime::from_unix_time(base + 100, 0),
+    )
+    .unwrap();
+
+    for (option, should_print) in [
+        ("-neweraa", false),
+        ("-neweram", true),
+        ("-newerma", false),
+        ("-newermm", true),
+    ] {
+        assert_newer_result(&candidate, option, &reference, should_print);
+    }
+
+    filetime::set_file_times(
+        &reference,
+        filetime::FileTime::from_unix_time(base + 250, 0),
+        filetime::FileTime::from_unix_time(base + 200, 0),
+    )
+    .unwrap();
+    for (option, should_print) in [
+        ("-neweram", false), // Equal timestamps do not match.
+        ("-newermm", true),
+    ] {
+        assert_newer_result(&candidate, option, &reference, should_print);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn find_newer_reference_symlink_obeys_follow_mode() {
+    let dir = Builder::new().prefix("find_newer_link_").tempdir().unwrap();
+    let candidate = dir.path().join("candidate");
+    let reference = dir.path().join("reference");
+    let link = dir.path().join("link");
+    File::create(&candidate).unwrap();
+    File::create(&reference).unwrap();
+    let candidate_time = filetime::FileTime::from_unix_time(946_684_802, 0);
+    let reference_time = filetime::FileTime::from_unix_time(946_684_801, 0);
+    let link_time = filetime::FileTime::from_unix_time(946_684_805, 0);
+    filetime::set_file_times(&candidate, candidate_time, candidate_time).unwrap();
+    filetime::set_file_times(&reference, reference_time, reference_time).unwrap();
+    symlink(&reference, &link).unwrap();
+    filetime::set_symlink_file_times(&link, link_time, link_time).unwrap();
+
+    let printed = format!("{}\n", candidate.display());
+    for (mode, should_print) in [("-P", false), ("-H", true), ("-L", true)] {
+        ucmd()
+            .arg(mode)
+            .arg(&candidate)
+            .arg("-newermm")
+            .arg(&link)
+            .arg("-print")
+            .succeeds()
+            .no_stderr()
+            .stdout_only(if should_print { &printed } else { "" });
+    }
+
+    // -follow changes how references in later predicates are read, but it
+    // cannot retroactively change a reference in an earlier predicate.
+    ucmd()
+        .arg(&candidate)
+        .arg("-follow")
+        .arg("-newermm")
+        .arg(&link)
+        .arg("-print")
+        .succeeds()
+        .no_stderr()
+        .stdout_only(&printed);
+    ucmd()
+        .arg(&candidate)
+        .arg("-newermm")
+        .arg(&link)
+        .arg("-follow")
+        .arg("-print")
+        .succeeds()
+        .no_stderr()
+        .no_stdout();
+
+    // The target is gone, so every mode uses the link itself.
+    fs::remove_file(&reference).unwrap();
+    for (time, expected) in [(link_time, ""), (reference_time, printed.as_str())] {
+        filetime::set_symlink_file_times(&link, time, time).unwrap();
+        for mode in ["-P", "-H", "-L"] {
+            ucmd()
+                .arg(mode)
+                .arg(&candidate)
+                .arg("-newermm")
+                .arg(&link)
+                .arg("-print")
+                .succeeds()
+                .no_stderr()
+                .stdout_only(expected);
+        }
+    }
 }
 
 #[test]
@@ -4468,6 +4683,27 @@ fn path_pattern_ending_with_separator_warns() {
         .stderr_contains("-ipath a/ will not match anything because it ends with /.");
 }
 
+/// The parser's warnings start with the name `find` was run as.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::global_option(&["-warn", "-type", "d", "-maxdepth", "0"], "you have specified the global option -maxdepth")]
+#[case::dash_operator(&["-(", "-type", "d", "-)"], "operator '-('")]
+#[case::slash_in_name(&["-warn", "-name", "up/down"], "'-name' matches against basenames only")]
+#[case::trailing_slash(&["-path", "up/"], "-path up/ will not match anything")]
+fn parser_warnings_use_invoked_name(#[case] expression: &[&str], #[case] warning: &str) {
+    let temp_dir = Builder::new().prefix("renamed_find").tempdir().unwrap();
+    let renamed = temp_dir.path().join("seek");
+    symlink(env!("CARGO_BIN_EXE_find"), &renamed).unwrap();
+
+    TestScenario::new("find")
+        .cmd(&renamed)
+        .current_dir(temp_dir.path())
+        .args(expression)
+        .succeeds()
+        .stderr_contains(format!("seek: warning: {warning}"))
+        .stderr_does_not_contain("find: ");
+}
+
 #[test]
 fn name_pattern_without_separator_does_not_warn() {
     ucmd()
@@ -4628,6 +4864,42 @@ fn find_debug_option() {
         .no_stderr()
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
+}
+
+#[test]
+fn find_help_and_version_are_not_hidden_by_a_later_error() {
+    // GNU find prints -help and -version as soon as it parses them, before the
+    // checks that need the whole command line.
+    for (option, expected) in [
+        ("-help", "Usage: find".to_string()),
+        ("--help", "Usage: find".to_string()),
+        ("-version", format!("find {}", env!("CARGO_PKG_VERSION"))),
+        ("--version", format!("find {}", env!("CARGO_PKG_VERSION"))),
+    ] {
+        for args in [
+            vec!["/definitely/not/here", "-prune", "-delete", option],
+            vec!["-files0-from", "/definitely/not/here", option],
+            vec![".", "-files0-from", "missing", option],
+        ] {
+            ucmd()
+                .args(&args)
+                .succeeds()
+                .no_stderr()
+                .stdout_contains(&expected);
+        }
+    }
+    // An error before -help still wins, as in GNU find.
+    ucmd()
+        .args(&["-bogus", "-help"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("unknown predicate");
+    // The -prune/-delete conflict is still reported without -help/-version.
+    ucmd()
+        .args(&["/definitely/not/here", "-prune", "-delete"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("The -delete action automatically turns on -depth");
 }
 
 /// Creates `depth` nested directories named `name`, each with an empty file,
@@ -4972,4 +5244,56 @@ fn parenthesis_as_argument_before_closing(#[case] name: &str) {
         .succeeds()
         .no_stderr()
         .stdout_is(format!("{name}\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn find_does_not_read_relative_tz_as_file() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("noon");
+    File::create(&file).unwrap();
+    // 2001-09-10 12:00 UTC
+    filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(1_000_123_200, 0)).unwrap();
+    let zone = temp_dir.path().join("No-Such-Zone");
+    common::test_helpers::write_time_zone_file(&zone);
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(&["noon", "-newermt", "2001-09-10 11:00", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("12\n");
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(&["noon", "-newermt", "2001-09-10 13:00"])
+        .succeeds()
+        .no_output();
+    // An absolute path is not relative to the current directory.
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", &zone)
+        .args(&["noon", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("19\n");
+}
+
+#[rstest::rstest]
+#[case::name("Asia/Tokyo")]
+#[case::colon(":Asia/Tokyo")]
+#[case::relative_path("../zoneinfo/Asia/Tokyo")]
+#[cfg(unix)]
+fn find_accepts_time_zone_name_in_tz(#[case] tz: &str) {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let file = temp_dir.path().join("noon");
+    File::create(&file).unwrap();
+    // 2001-09-10 12:00 UTC
+    filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(1_000_123_200, 0)).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .env("TZ", tz)
+        .args(&["noon", "-printf", "%TH\n"])
+        .succeeds()
+        .stdout_only("21\n");
 }

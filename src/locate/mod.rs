@@ -7,17 +7,18 @@ use std::{
     env,
     ffi::{CStr, CString},
     fs::{self, File},
-    io::{self, stderr, BufRead, BufReader, Read, Write},
+    io::{self, stderr, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     str::FromStr,
 };
 
 use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
-use onig::Regex;
+use onig::{MatchParam, Regex, SearchOptions};
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
-use uucore::i18n::UEncoding;
+use uucore::i18n::{get_ctype_encoding, UEncoding};
+use uucore::quoting_style::{escape_bytes, QuotingStyle};
 
 use crate::{find::matchers::RegexType, updatedb::DbFormat};
 
@@ -136,7 +137,7 @@ impl Statistics {
         if let Ok(metadata) = fs::metadata(&dbreader.path) {
             if let Ok(time) = metadata.modified() {
                 jiff::Timestamp::try_from(time).ok().map_or(Ok(()), |ts| {
-                    let time = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
+                    let time = ts.to_zoned_datetime(crate::local_time_zone());
                     writeln!(
                         out,
                         "Database was last modified at {}",
@@ -202,7 +203,7 @@ impl Patterns {
                 let entry = fold_case(entry, *ignore_case);
                 patterns.iter().any(|s| entry.contains(s.as_str()))
             }
-            Self::Regex(v) => v.iter().any(|r| r.find(entry).is_some()),
+            Self::Regex(v) => v.iter().any(|r| regex_matches(r, entry)),
         }
     }
 
@@ -223,9 +224,26 @@ impl Patterns {
                 let entry = fold_case(entry, *ignore_case);
                 patterns.iter().all(|s| entry.contains(s.as_str()))
             }
-            Self::Regex(v) => v.iter().all(|r| r.find(entry).is_some()),
+            Self::Regex(v) => v.iter().all(|r| regex_matches(r, entry)),
         }
     }
+}
+
+fn regex_matches(regex: &Regex, entry: &str) -> bool {
+    // `Regex::find` panics when Oniguruma gives up, e.g. after too much
+    // backtracking. Treat such an error as no match for this entry so the
+    // remaining entries are still searched.
+    matches!(
+        regex.search_with_param(
+            entry,
+            0,
+            entry.len(),
+            SearchOptions::SEARCH_OPTION_NONE,
+            None,
+            MatchParam::default(),
+        ),
+        Ok(Some(_))
+    )
 }
 
 fn fold_case(entry: &str, ignore_case: bool) -> Cow<'_, str> {
@@ -635,6 +653,7 @@ fn do_locate(args: &[&str]) -> LocateResult<()> {
             // without a search the statistics cover the whole database
             let limit = config.limit.filter(|_| !no_search);
             let stdout = io::stdout();
+            let terminal_encoding = stdout.is_terminal().then(get_ctype_encoding);
             let mut out = stdout.lock();
 
             // iterate over each given database
@@ -687,6 +706,11 @@ fn do_locate(args: &[&str]) -> LocateResult<()> {
                             {
                                 write_result = if config.null_bytes {
                                     write!(out, "{}\0", s.to_string_lossy())
+                                } else if let Some(encoding) = terminal_encoding {
+                                    // a file name must not control the terminal
+                                    let name =
+                                        escape_bytes(s.to_bytes(), QuotingStyle::LITERAL, encoding);
+                                    out.write_all(&name).and_then(|()| writeln!(out))
                                 } else {
                                     writeln!(out, "{}", s.to_string_lossy())
                                 };

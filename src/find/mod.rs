@@ -384,6 +384,16 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     // started.
     let matcher = matchers::build_top_level_matcher(&args[i..], &mut config)
         .map_err(|e| ParseError::shift(e, i))?;
+    // GNU find prints -help/-version as soon as it parses them, so an option
+    // that needs a later check (-files0-from, extra operands) cannot fail first.
+    if config.help_requested || config.version_requested {
+        return Ok(ParsedInfo {
+            matcher,
+            paths,
+            files0_paths: None,
+            config,
+        });
+    }
     let mut files0_paths = None;
     if let Some(name) = &config.files0_argument {
         if paths_given {
@@ -518,6 +528,11 @@ impl Walk<'_> {
                     let link = WalkEntry::new(entry.path(), entry.depth(), Follow::Never);
                     self.dangling.insert(entry.path().into(), link);
                     continue;
+                }
+                // walkdir has its own idea of what a link given as starting point leads
+                // to. If it changed since, don't list what the tests don't see.
+                Some(Ok(entry)) if entry.depth() == 0 && !entry.file_type().is_dir() => {
+                    self.entries.skip_current_dir();
                 }
                 // walkdir would open it, which may fail, to find this out.
                 Some(Ok(entry))
@@ -1741,7 +1756,8 @@ mod tests {
                     &deps,
                 );
 
-                assert_eq!(rc, 0);
+                let expected_rc = i32::from(cfg!(not(unix)) && y == "c");
+                assert_eq!(rc, expected_rc);
 
                 // -follow and -newerXY are separate argv tokens; they must not
                 // be glued into one string or the whole token is an unknown
@@ -1758,7 +1774,7 @@ mod tests {
                     &deps,
                 );
 
-                assert_eq!(rc, 0);
+                assert_eq!(rc, expected_rc);
             }
         }
     }
@@ -2351,5 +2367,34 @@ mod tests {
         let rc = find_main(&["find", "./test_data/simple/subdir", "-ls"], &deps);
 
         assert_eq!(rc, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn walk_skips_starting_link_not_seen_as_directory() {
+        let temp_dir = Builder::new().prefix("starting_link").tempdir().unwrap();
+        fs::create_dir(temp_dir.path().join("private")).unwrap();
+        fs::write(temp_dir.path().join("private/file"), "").unwrap();
+        let start = temp_dir.path().join("start");
+        symlink("private", &start).unwrap();
+
+        // As if the link had changed in between: walkdir follows it, the tests don't.
+        let config = Config::default();
+        let walk = Walk {
+            entries: walkdir::cursor::Cursor::builder()
+                .follow_root_links(true)
+                .build(&start),
+            root: &start,
+            config: &config,
+            device: None,
+            above_root: vec![],
+            dangling: BTreeMap::new(),
+            held: vec![],
+            next: vec![],
+        };
+        let paths: Vec<_> = walk
+            .map(|entry| entry.unwrap().path().to_path_buf())
+            .collect();
+        assert_eq!(paths, [start]);
     }
 }

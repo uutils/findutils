@@ -56,8 +56,8 @@ use self::size::SizeMatcher;
 #[cfg(unix)]
 use self::stat::{InodeMatcher, LinksMatcher};
 use self::time::{
-    FileAgeRangeMatcher, FileTimeMatcher, FileTimeType, NewerMatcher, NewerOptionMatcher,
-    NewerOptionType, NewerTimeMatcher, UsedMatcher,
+    FileAgeRangeMatcher, FileTimeMatcher, FileTimeType, NewerOptionMatcher, NewerOptionType,
+    NewerTimeMatcher, UsedMatcher,
 };
 use self::type_matcher::{TypeMatcher, XtypeMatcher};
 use self::user::{NoUserMatcher, UserMatcher};
@@ -381,7 +381,13 @@ pub fn build_top_level_matcher(
 
     // -delete turns on -depth, under which -prune does nothing, so a -prune
     // meant to protect a directory from -delete would silently not.
-    if config.uses_delete && config.uses_prune && !config.explicit_depth {
+    // -help/-version win over this check, as GNU find prints them as soon as
+    // it parses the option.
+    if !(config.help_requested || config.version_requested)
+        && config.uses_delete
+        && config.uses_prune
+        && !config.explicit_depth
+    {
         return Err(From::from(
             "The -delete action automatically turns on -depth, but -prune does nothing when \
              -depth is in effect.  If you want to carry on anyway, just explicitly use the \
@@ -489,6 +495,13 @@ fn convert_arg_to_comparable_value_and_suffix(
     )))
 }
 
+/// Parses the numeric ID of `-user` and `-group`. Leading blanks are accepted,
+/// with `\x0b` added as `is_ascii_whitespace` does not include it.
+fn parse_numeric_id(value: &str) -> Option<u32> {
+    let trimmed = value.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    trimmed.parse::<u32>().ok()
+}
+
 /// Parses the argument of `-inum`, `-links`, `-uid` and `-gid`.
 ///
 /// GNU find reads these like the number of `-size`, but without a suffix. The
@@ -513,7 +526,9 @@ fn parse_date_str_to_timestamps(date_str: &str) -> Option<i128> {
     } else {
         date_str
     };
-    let zoned = parse_datetime::parse_datetime(date_str)
+    // parse_datetime() would use TimeZone::system().
+    let now = jiff::Timestamp::now().to_zoned_datetime(crate::local_time_zone());
+    let zoned = parse_datetime::parse_datetime_at_date(now, date_str)
         .ok()?
         .into_zoned()?;
     Some(zoned.timestamp().as_nanosecond())
@@ -1129,7 +1144,8 @@ fn build_matcher_tree(
                 }
                 i += 1;
                 let path = args[i];
-                Some(name_file(path, NewerMatcher::new(path, config.follow))?.into_box())
+                let matcher = NewerOptionMatcher::new("m", "m", path, config.follow);
+                Some(name_file(path, matcher)?.into_box())
             }
             Predicate::Time(file_time_type) => {
                 if i >= args.len() - 1 {
@@ -1300,7 +1316,7 @@ fn build_matcher_tree(
 
                 i += 1;
                 let matcher = UserMatcher::from_user_name(user)
-                    .or_else(|| Some(UserMatcher::from_uid(user.parse::<u32>().ok()?)))
+                    .or_else(|| Some(UserMatcher::from_uid(parse_numeric_id(user)?)))
                     .ok_or_else(|| {
                         format!("invalid user name or UID argument to -user: '{user}'")
                     })?;
@@ -1331,7 +1347,7 @@ fn build_matcher_tree(
 
                 i += 1;
                 let matcher = GroupMatcher::from_group_name(group)
-                    .or_else(|| Some(GroupMatcher::from_gid(group.parse::<u32>().ok()?)))
+                    .or_else(|| Some(GroupMatcher::from_gid(parse_numeric_id(group)?)))
                     .ok_or_else(|| {
                         format!("invalid group name or GID argument to -group: '{group}'")
                     })?;
@@ -1586,8 +1602,22 @@ fn build_matcher_tree(
                     Some(NewerTimeMatcher::new(newer_time_type, comparable_time).into_box())
                 } else {
                     let file_path = args[i + 1];
+                    // Look up the reference first, so a missing file is
+                    // reported the same way on every platform.
+                    #[cfg(not(unix))]
+                    if y_option == "c" {
+                        name_file(
+                            file_path,
+                            config.follow.root_metadata(file_path).map_err(From::from),
+                        )?;
+                        return Err(From::from(format!(
+                            "{}: change times are not available on this platform",
+                            args[i]
+                        )));
+                    }
                     i += 1;
-                    let matcher = NewerOptionMatcher::new(&x_option, &y_option, file_path);
+                    let matcher =
+                        NewerOptionMatcher::new(&x_option, &y_option, file_path, config.follow);
                     Some(name_file(file_path, matcher)?.into_box())
                 }
             }
@@ -2428,6 +2458,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(unix))]
+    fn build_top_level_matcher_rejects_newer_change_time_not_unix() {
+        let mut config = Config::default();
+        match build_top_level_matcher(&["-newermc", "test_data/simple"], &mut config) {
+            Ok(_) => panic!("-newermc needs a change time, which non-unix systems don't have"),
+            Err(err) => assert_eq!(
+                err.to_string(),
+                "-newermc: change times are not available on this platform"
+            ),
+        }
+    }
+
+    #[test]
     fn build_top_level_matcher_rejects_unknown_predicate() {
         let mut config = Config::default();
         match build_top_level_matcher(&["-notarealpredicate"], &mut config) {
@@ -2545,5 +2588,25 @@ mod tests {
         assert!(result.is_err());
 
         let _ = fs::remove_file("test_data/get_or_create_file_test");
+    }
+
+    #[test]
+    fn parse_numeric_id_accepts_leading_blanks() {
+        assert_eq!(parse_numeric_id("0"), Some(0));
+        assert_eq!(parse_numeric_id(" 0"), Some(0));
+        assert_eq!(parse_numeric_id("  \t\n\x0b\x0c\r42"), Some(42));
+        assert_eq!(parse_numeric_id(" 0 "), None);
+        assert_eq!(parse_numeric_id(" "), None);
+        assert_eq!(parse_numeric_id(""), None);
+        assert_eq!(parse_numeric_id(" -1"), None);
+        assert_eq!(parse_numeric_id("-1"), None);
+        assert_eq!(parse_numeric_id(" 4294967296"), None);
+        assert_eq!(parse_numeric_id(" 12abc"), None);
+
+        let mut config = Config::default();
+        assert!(build_top_level_matcher(&["-user", " 0"], &mut config).is_ok());
+        assert!(build_top_level_matcher(&["-group", "\t0"], &mut config).is_ok());
+        assert!(build_top_level_matcher(&["-user", " 0 "], &mut config).is_err());
+        assert!(build_top_level_matcher(&["-group", " 0 "], &mut config).is_err());
     }
 }

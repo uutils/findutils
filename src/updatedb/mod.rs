@@ -211,6 +211,10 @@ impl Iterator for Frcoder<'_> {
         if self.reader.read_until(b'\0', &mut path).ok()? == 0 {
             return None;
         }
+        // the delimiter must not count as shared, or a repeated path is written without it
+        if path.last() == Some(&b'\0') {
+            path.pop();
+        }
 
         let prefix = path
             .iter()
@@ -231,6 +235,7 @@ impl Iterator for Frcoder<'_> {
         }
 
         out.extend(path.iter().skip(prefix));
+        out.push(b'\0');
 
         self.prefix = prefix;
         self.prev = Some(path);
@@ -314,6 +319,12 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
         clauses.push(clause);
     }
     for path in config.prune_paths.iter().filter_map(|p| p.to_str()) {
+        if path != "/" && path.ends_with('/') {
+            return Err(USimpleError::new(
+                1,
+                format!("{path}: pruned paths should not contain trailing slashes"),
+            ));
+        }
         clauses.push(vec![
             String::from("-regex"),
             path.to_string(),
@@ -338,21 +349,23 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
     find_main(find_args.as_slice(), &deps);
 
     let output_path = config.output;
-    let file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(&output_path)
-        .map_err(|e| {
-            USimpleError::new(
-                1,
-                format!(
-                    "cannot create '{}': {}",
-                    output_path.display(),
-                    strip_errno(&e)
-                ),
-            )
-        })?;
+    let mut options = OpenOptions::new();
+    options.write(true).truncate(true).create(true);
+    // Whoever can write to the directory of the database could otherwise make
+    // updatedb overwrite any file.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, uucore::libc::O_NOFOLLOW);
+    let file = options.open(&output_path).map_err(|e| {
+        let reason = if cfg!(unix) && output_path.is_symlink() {
+            "it is a symbolic link".into()
+        } else {
+            strip_errno(&e)
+        };
+        USimpleError::new(
+            1,
+            format!("cannot create '{}': {reason}", output_path.display()),
+        )
+    })?;
     let mut writer = BufWriter::new(file);
 
     // strip the trailing "(os error N)" so write failures read like the create error above

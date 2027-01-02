@@ -31,6 +31,35 @@ fn test_locate_match() {
         .success();
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::terminal("C", &[], true, "/mnt/bell?osc?]0;title?end?????\r\n")]
+#[case::terminal_utf8("C.UTF-8", &[], true, "/mnt/bell?osc?]0;title?endé??\r\n")]
+#[case::terminal_null("C", &["--null"], true, "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}\u{fffd}\0")]
+#[case::pipe("C", &[], false, "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}\u{fffd}\n")]
+fn test_locate_control_characters(
+    #[case] locale: &str,
+    #[case] args: &[&str],
+    #[case] terminal: bool,
+    #[case] expected: &str,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let name = "/mnt/bell\x07osc\x1b]0;title\rendé\u{9b}";
+    let content = [b"\0LOCATE02\0\0", name.as_bytes(), b"\x9b\0"].concat();
+    std::fs::write(&db, content).unwrap();
+
+    uutests::util::TestScenario::new("locate")
+        .cmd(env!("CARGO_BIN_EXE_locate"))
+        .args(args)
+        .arg(format!("--database={}", db.display()))
+        .arg("bell")
+        .env("LC_ALL", locale)
+        .terminal_simulation(terminal)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn test_locate_no_matches_basename() {
     Command::cargo_bin("locate")
@@ -160,6 +189,25 @@ fn test_locate_statistics_without_pattern_counts_glob_metachars() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("All Filenames: 2\n"), "{stdout}");
+}
+
+#[test]
+#[cfg(unix)]
+fn test_locate_statistics_does_not_read_relative_tz_as_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, b"\0LOCATE02\0\0/foo\0").unwrap();
+    common::test_helpers::write_time_zone_file(&dir.path().join("No-Such-Zone"));
+
+    let output = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .current_dir(dir.path())
+        .env("TZ", "No-Such-Zone")
+        .args(["--statistics", "--database=db"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(" +00:00\n"), "{stdout}");
 }
 
 #[rstest]
@@ -378,6 +426,35 @@ fn test_updatedb_version() {
     );
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::existing_target(Some("keep me"))]
+#[case::dangling(None)]
+fn test_updatedb_output_symlink(#[case] content: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    if let Some(content) = content {
+        std::fs::write(&target, content).unwrap();
+    }
+    let output = dir.path().join("link");
+    std::os::unix::fs::symlink(&target, &output).unwrap();
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            "--localpaths=./test_data/simple".to_string(),
+            format!("--output={}", output.display()),
+        ])
+        .assert()
+        .failure()
+        .stderr(format!(
+            "Error: cannot create '{}': it is a symbolic link\n",
+            output.display()
+        ));
+
+    assert_eq!(std::fs::read_to_string(&target).ok().as_deref(), content);
+}
+
 #[test]
 fn test_locate_invalid_flag() {
     Command::cargo_bin("locate")
@@ -398,6 +475,35 @@ fn test_locate_invalid_regex() {
 }
 
 #[test]
+fn test_locate_regex_backtracking_limit_does_not_panic() {
+    // The first entry makes Oniguruma hit its retry limit; it must be
+    // treated as no match instead of panicking, and the matching entry
+    // after it must still be found.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let bad = format!("/x/backup-{}{}", "-".repeat(186), ".".repeat(62));
+    let good = "/x/backup-1-2-3-4.tar.gz";
+    let mut contents = b"\0LOCATE02\0\0".to_vec();
+    for path in [&bad, good] {
+        contents.extend_from_slice(path.as_bytes());
+        contents.extend_from_slice(b"\0\0");
+    }
+    contents.pop();
+    std::fs::write(&db, contents).unwrap();
+    let output = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            r"backup-.*-.*-.*-.*\.tar\.gz$",
+            "--regex",
+            &format!("--database={}", db.display()),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{good}\n"));
+}
+
+#[test]
 fn test_updatedb() {
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("updatedb")
@@ -408,6 +514,32 @@ fn test_updatedb() {
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn test_updatedb_accepts_root_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/"])
+        .arg(format!("--output={}", tmp.path().join("db").display()))
+        .assert()
+        .success();
+}
+
+#[test]
+fn test_updatedb_rejects_trailing_slash_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("db");
+    let result = Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/tmp /var/tmp/"])
+        .arg(format!("--output={}", db.display()))
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(stderr.contains("/var/tmp/: pruned paths should not contain trailing slashes"));
+    assert!(!db.exists());
 }
 
 #[test]
@@ -707,4 +839,34 @@ fn test_locate_limit_statistics_reports_every_database() {
         .filter(|l| l.starts_with("Matching Filenames:"))
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
+}
+
+// a path that find prints twice in a row must not hide the entries that follow it
+#[test]
+fn test_updatedb_repeated_path() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let twice = dir.path().join("listed-twice");
+    let after = dir.path().join("zz-after");
+    std::fs::write(&twice, b"").unwrap();
+    std::fs::write(&after, b"").unwrap();
+    let db = dir.path().join("db");
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            format!("--localpaths={0} {0} {1}", twice.display(), after.display()),
+            format!("--output={}", db.display()),
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            "zz-after".to_string(),
+            format!("--database={}", db.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", after.display()));
 }
