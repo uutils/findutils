@@ -68,6 +68,71 @@ fn test_locate_non_existing() {
 }
 
 #[rstest]
+#[case::follow_long("--follow")]
+#[case::follow_short("-L")]
+#[case::nofollow_long("--nofollow")]
+#[case::nofollow_short("-P")]
+fn test_locate_follow_flags(#[case] flag: &str) {
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["abbbc", flag, DB_FLAG])
+        .assert()
+        .success();
+}
+
+#[rstest]
+// the last flag wins, for the long and the short forms alike
+#[case::follow_then_nofollow(&["--follow", "--nofollow"], true)]
+#[case::nofollow_then_follow(&["--nofollow", "--follow"], false)]
+#[case::short_follow_then_nofollow(&["-L", "-P"], true)]
+#[case::short_nofollow_then_follow(&["-P", "-L"], false)]
+#[case::long_then_short(&["--nofollow", "-L"], false)]
+#[case::short_then_long(&["-L", "--nofollow"], true)]
+fn test_locate_follow_last_flag_wins(#[case] flags: &[&str], #[case] link_matches: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("dangling");
+    if make_broken_symlink(&link, &dir.path().join("missing-target")).is_err() {
+        // creating a symlink on Windows needs privileges that CI may lack
+        return;
+    }
+    let db = dir.path().join("db");
+    let mut contents = b"\0LOCATE02\0\0".to_vec();
+    contents.extend_from_slice(link.display().to_string().as_bytes());
+    contents.push(0);
+    std::fs::write(&db, contents).unwrap();
+    let db_flag = format!("--database={}", db.display());
+
+    let output = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--existing"])
+        .args(flags)
+        .args(["dangling", &db_flag])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if link_matches {
+        // not following: the link itself exists, so it matches
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("dangling"), "{stdout}");
+    } else {
+        // following: the target is missing, so the link does not exist
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.is_empty(), "{stdout}");
+    }
+}
+
+fn make_broken_symlink(link: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+#[rstest]
 #[case::plain(&[])]
 #[case::regex(&["--regex"])]
 #[case::limit_is_ignored(&["--limit=1"])]
