@@ -3847,6 +3847,23 @@ fn find_argument_diagnostics_with_closed_stderr() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_ok_prompt_with_closed_stderr() {
+    for action in ["-ok", "-okdir"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        // Nobody saw the prompt, so the "y" must not run the command.
+        ucmd()
+            .args(&[".", "-maxdepth", "0", action, "echo", "ran", ";"])
+            .pipe_in("y\n")
+            .ignore_stdin_write_error()
+            .set_stderr(writer)
+            .fails_with_code(1)
+            .no_stdout();
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn find_reports_stdout_write_error_once() {
     for actions in [

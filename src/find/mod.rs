@@ -176,8 +176,12 @@ impl Dependencies for StandardDependencies {
 
     fn confirm(&self, prompt: &str) -> bool {
         // POSIX requires the prompt on stderr.
-        eprint!("{}", prompt);
-        let _ = stderr().flush();
+        let mut err = stderr();
+        if write!(err, "{prompt}").and_then(|()| err.flush()).is_err() {
+            // Nobody saw the question, so don't take an answer to it.
+            WARNING_FAILED.set(true);
+            return false;
+        }
 
         // self.tty is Some when stdin was a terminal at startup: read from the
         // controlling terminal so responses come from the keyboard even when
@@ -929,10 +933,9 @@ pub fn program_name() -> &'static str {
 /// with the exit code. Note that the first string in args is expected to be
 /// the name of the executable.
 pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
-    // Isolate nested and concurrent library calls, including error returns.
-    let previous = WARNING_FAILED.replace(false);
     let result = do_find(&args[1..], deps);
-    let warning_failed = WARNING_FAILED.replace(previous);
+    // Always reset it, for the next call on this thread.
+    let warning_failed = WARNING_FAILED.take();
     match result {
         Ok(ret) => ret.max(i32::from(warning_failed)),
         Err(e) => {
