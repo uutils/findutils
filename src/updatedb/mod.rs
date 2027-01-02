@@ -4,10 +4,11 @@
 
 use std::{
     cell::RefCell,
+    ffi::OsStr,
     fmt::Display,
-    fs::OpenOptions,
-    io::{stderr, BufRead, BufReader, BufWriter, Write},
-    path::PathBuf,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, stderr, BufRead, BufReader, BufWriter, Write},
+    path::{Path, PathBuf},
     rc::Rc,
     str::FromStr,
     time::SystemTime,
@@ -348,48 +349,234 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
     let deps = CapturedDependencies::new(output.clone());
     find_main(find_args.as_slice(), &deps);
 
-    let output_path = config.output;
-    let file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .create(true)
-        .open(&output_path)
-        .map_err(|e| {
-            USimpleError::new(
-                1,
-                format!(
-                    "cannot create '{}': {}",
-                    output_path.display(),
-                    strip_errno(&e)
-                ),
-            )
-        })?;
-    let mut writer = BufWriter::new(file);
+    let output = output.borrow();
+    write_database(&config.output, |writer| {
+        let frcoder = Frcoder::new(output.as_slice(), config.db_format);
+        writer.write_all(&frcoder.generate_header())?;
+        for v in frcoder {
+            writer.write_all(v.as_slice())?;
+        }
+        Ok(())
+    })
+}
 
-    // strip the trailing "(os error N)" so write failures read like the create error above
-    let write_err = |e: std::io::Error| {
+/// Writes the database to a new file next to `path` and renames it over `path`,
+/// so that a failed write keeps the old database and `locate` never reads a
+/// partial one. The new file gets the permissions, owner and group of the old
+/// database. Its ACLs and extended attributes are not copied, and other hard
+/// links to it keep the old contents.
+///
+/// Writes in place, without that protection, if `path` is something other than a
+/// regular file, such as `/dev/null`, if its directory does not allow creating
+/// files, if a new file cannot be given the old owner and group, or if `path` is
+/// a mount point, such as a file bind-mounted into a container.
+fn write_database(
+    path: &Path,
+    contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> UResult<()> {
+    // strip the trailing "(os error N)" so write failures read like the create error
+    let error = |action: &str, e: io::Error| {
         USimpleError::new(
             1,
-            format!(
-                "error writing '{}': {}",
-                output_path.display(),
-                strip_errno(&e)
-            ),
+            format!("{action} '{}': {}", path.display(), strip_errno(&e)),
         )
     };
+    // Replace the file a symlink points to, not the symlink itself.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let old = fs::metadata(&target).ok();
 
-    let output = output.borrow();
-    let frcoder = Frcoder::new(output.as_slice(), config.db_format);
-    writer
-        .write_all(&frcoder.generate_header())
-        .map_err(write_err)?;
-    for v in frcoder {
-        writer.write_all(v.as_slice()).map_err(write_err)?;
+    // A database we may not write to is not replaced either.
+    if old.as_ref().is_some_and(Metadata::is_file) {
+        OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map_err(|e| error("cannot create", e))?;
     }
+    let temp = create_temp(path, &target, old.as_ref()).map_err(|e| error("cannot create", e))?;
 
-    writer.flush().map_err(write_err)?;
+    let Some((temp, file)) = temp else {
+        let file = File::create(path).map_err(|e| error("cannot create", e))?;
+        return write_and_flush(&file, contents).map_err(|e| error("error writing", e));
+    };
 
+    // The file stays open, and so locked, until it has the database's name.
+    let written = write_and_flush(&file, contents)
+        // Without this, a crash after the rename could leave an empty database.
+        .and_then(|()| file.sync_all());
+    // Windows may refuse to rename an open file.
+    #[cfg(not(unix))]
+    drop(file);
+    if let Err(e) = written {
+        // The write error is the one worth reporting.
+        let _ = fs::remove_file(&temp);
+        return Err(error("error writing", e));
+    }
+    match fs::rename(&temp, &target) {
+        Ok(()) => {}
+        // A mount point cannot be replaced, only written to.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+            // The database is incomplete if this fails, so the temporary file is kept.
+            fs::copy(&temp, &target).map_err(|e| {
+                USimpleError::new(
+                    1,
+                    format!(
+                        "error writing '{}': {}, the new database is kept in '{}'",
+                        path.display(),
+                        strip_errno(&e),
+                        temp.display()
+                    ),
+                )
+            })?;
+            let _ = fs::remove_file(&temp);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error("error writing", e));
+        }
+    }
+    remove_leftovers(&target);
     Ok(())
+}
+
+/// Removes the temporary files which earlier runs have left beside `target`.
+fn remove_leftovers(target: &Path) {
+    let Some(name) = target.file_name() else {
+        return;
+    };
+    let dir = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !is_temp_name(&entry.file_name(), name) || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(file) = File::open(entry.path()) else {
+            continue;
+        };
+        // A run which is still writing holds the lock.
+        if file.try_lock().is_ok() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `file_name` is `<database>.<process ID>.<attempt>.tmp`.
+fn is_temp_name(file_name: &OsStr, database: &OsStr) -> bool {
+    let number = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    file_name
+        .as_encoded_bytes()
+        .strip_prefix(database.as_encoded_bytes())
+        .and_then(|rest| rest.strip_prefix(b"."))
+        .and_then(|rest| rest.strip_suffix(b".tmp"))
+        .is_some_and(|rest| {
+            let mut parts = rest.split(|&b| b == b'.');
+            matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(pid), Some(attempt), None) if number(pid) && number(attempt)
+            )
+        })
+}
+
+/// Creates the file that is written and then renamed over `target`, or returns
+/// `None` if the database has to be written in place.
+fn create_temp(
+    path: &Path,
+    target: &Path,
+    old: Option<&Metadata>,
+) -> io::Result<Option<(PathBuf, File)>> {
+    let replace = match old {
+        Some(old) => old.is_file(),
+        // A dangling symlink is written through.
+        None => !path.is_symlink(),
+    };
+    let Some(name) = target.file_name().filter(|_| replace) else {
+        return Ok(None);
+    };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Keep others out until the file has the old database's permissions.
+    #[cfg(unix)]
+    if old.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    // A killed run leaves its file behind, and in a container the next run often
+    // has the same process ID, so skip the names that are taken.
+    let mut attempt = 0;
+    let (temp, file) = loop {
+        let mut name = name.to_os_string();
+        name.push(format!(".{}.{attempt}.tmp", std::process::id()));
+        let temp = target.with_file_name(name);
+        match options.open(&temp) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            Ok(file) => {
+                // The lock tells other runs that the file is in use. One of them
+                // may have removed it before it was locked.
+                let _ = file.lock();
+                if temp.exists() {
+                    break (temp, Ok(file));
+                }
+                attempt += 1;
+            }
+            Err(e) => break (temp, Err(e)),
+        }
+    };
+    let file = match file {
+        Ok(file) => file,
+        // The directory may not take a new file although the database can be written.
+        Err(e)
+            if old.is_some()
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+        {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
+
+    if let Some(old) = old {
+        // The owner goes first, as changing it can clear mode bits.
+        if !copy_owner(&file, old) {
+            let _ = fs::remove_file(&temp);
+            return Ok(None);
+        }
+        if let Err(e) = file.set_permissions(old.permissions()) {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+    }
+    Ok(Some((temp, file)))
+}
+
+/// Gives `file` the owner and group of `old`, and returns whether it has them.
+#[cfg(unix)]
+fn copy_owner(file: &File, old: &Metadata) -> bool {
+    use std::os::unix::fs::{fchown, MetadataExt};
+
+    let same = file
+        .metadata()
+        .is_ok_and(|new| (new.uid(), new.gid()) == (old.uid(), old.gid()));
+    same || fchown(file, Some(old.uid()), Some(old.gid())).is_ok()
+}
+
+#[cfg(not(unix))]
+fn copy_owner(_file: &File, _old: &Metadata) -> bool {
+    true
+}
+
+fn write_and_flush(
+    file: &File,
+    contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut writer = BufWriter::new(file);
+    contents(&mut writer)?;
+    writer.flush()
 }
 
 pub fn updatedb_main(args: &[&str]) -> i32 {
