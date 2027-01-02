@@ -2746,7 +2746,7 @@ fn find_with_user_and_group_numeric_id_leading_blanks() {
     for (pred, id) in [("-user", uid), ("-group", gid)] {
         for arg in [format!(" {id}"), format!("\t  {id}")] {
             ucmd()
-                .args(&[&file_str, pred, &arg])
+                .args(&[file_str.as_str(), pred, arg.as_str()])
                 .succeeds()
                 .stdout_is(&expected)
                 .no_stderr();
@@ -2754,7 +2754,10 @@ fn find_with_user_and_group_numeric_id_leading_blanks() {
 
         // Trailing blanks, blanks only, and negative numbers must still be rejected.
         for bad in [format!(" {id} "), " ".to_string(), " -1".to_string()] {
-            ucmd().args(&[&file_str, pred, &bad]).fails().no_stdout();
+            ucmd()
+                .args(&[file_str.as_str(), pred, bad.as_str()])
+                .fails()
+                .no_stdout();
         }
     }
 }
