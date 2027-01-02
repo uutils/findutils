@@ -4,7 +4,7 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::{error::Error, fmt, str::FromStr};
+use std::{error::Error, fmt, str::FromStr, sync::LazyLock};
 
 use onig::{
     EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator,
@@ -12,6 +12,24 @@ use onig::{
 use uucore::i18n::{get_ctype_encoding, UEncoding};
 
 use super::{Matcher, MatcherIO, WalkEntry};
+
+/// Lowercase the ranges of a bracket expression whose ends are both letters, as GNU find does
+/// when ignoring case. Otherwise `[A-z]` would match the characters between `Z` and `a` too.
+fn fold_ranges(bracket: &str) -> String {
+    static RANGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("(?s).-.").unwrap());
+    RANGE
+        .replace_all(bracket, |c: &regex::Captures| {
+            let range = &c[0];
+            if range.starts_with(|c: char| c.is_ascii_alphabetic())
+                && range.ends_with(|c: char| c.is_ascii_alphabetic())
+            {
+                range.to_ascii_lowercase()
+            } else {
+                range.to_owned()
+            }
+        })
+        .into_owned()
+}
 
 #[derive(Debug)]
 pub struct ParseRegexTypeError(String);
@@ -94,14 +112,20 @@ impl RegexType {
     ) -> Result<Regex, Box<dyn Error>> {
         let (pattern, options) = if ignore_case {
             // GNU find never matches a lower case letter that is escaped then, but Oniguruma does.
-            // \b, \s and \w are left alone because they are operators. Skip bracket expressions,
-            // where a backslash is an ordinary character.
+            // \b, \s and \w are left alone because they are operators. In bracket expressions, a
+            // backslash is an ordinary character, and only the ranges need a change.
             let escapes = regex::Regex::new(
                 r"(?s)\[\^?\]?(?:\[:[a-z]+:\]|[^\]])*(?:\]|$)|\\([ac-rt-vx-z])|\\.",
             )?;
             let nothing = "[^[:ascii:][:^ascii:]]";
             let pattern = escapes.replace_all(pattern, |c: &regex::Captures| {
-                c.get(1).map_or(&c[0], |_| nothing).to_owned()
+                if c.get(1).is_some() {
+                    nothing.to_owned()
+                } else if c[0].starts_with('[') {
+                    fold_ranges(&c[0])
+                } else {
+                    c[0].to_owned()
+                }
             });
             (pattern, RegexOptions::REGEX_OPTION_IGNORECASE)
         } else {
@@ -223,6 +247,28 @@ mod tests {
             RegexMatcher::new(RegexType::Emacs, &fix_up_regex_slashes(".*/ab.BC"), true).unwrap();
         let deps = FakeDependencies::new();
         assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));
+    }
+
+    #[test]
+    fn case_insensitive_ranges() {
+        for regex_type in RegexType::VALUES {
+            for (pattern, expected) in [
+                ("[A-z]", "aZ"),
+                ("[^A-z]", "5@_"),
+                ("[a-Z]", "aZ"),
+                ("[[:digit:]A-z]", "5aZ"),
+                // Only ranges between two letters are changed.
+                ("[@-Z]", "@aZ"),
+                ("[A-_]", "_aZ"),
+            ] {
+                let regex = regex_type.compile(pattern, true, UEncoding::Utf8).unwrap();
+                let matches: String = "5@_aZ"
+                    .chars()
+                    .filter(|c| regex.is_match(&c.to_string()))
+                    .collect();
+                assert_eq!(matches, expected, "{regex_type} {pattern}");
+            }
+        }
     }
 
     #[test]

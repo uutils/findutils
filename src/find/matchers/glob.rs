@@ -13,6 +13,9 @@ fn parse_bre(expr: &str, options: RegexOptions) -> Result<Regex, onig::Error> {
     static SYNTAX: LazyLock<Syntax> = LazyLock::new(|| {
         let mut syntax = *Syntax::posix_basic();
         syntax.enable_behavior(SyntaxBehavior::SYNTAX_BEHAVIOR_BACKSLASH_ESCAPE_IN_CC);
+        // ONIG_SYN_ALLOW_EMPTY_RANGE_IN_CC: a range such as [z-a] matches nothing. The onig
+        // crate has no name for it.
+        syntax.enable_behavior(SyntaxBehavior::from_bits_retain(1 << 22));
         syntax
     });
     Regex::with_options(expr, SYNTAX.options() | options, &SYNTAX)
@@ -27,8 +30,20 @@ fn regex_push_literal(regex: &mut String, ch: char) {
     regex.push(ch);
 }
 
+/// Lowercase a character, unless that takes more than one character.
+fn to_lower(ch: char) -> char {
+    let mut lower = ch.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(lower), None) => lower,
+        _ => ch,
+    }
+}
+
 /// Extracts a bracket expression from a glob.
-fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
+///
+/// If `caseless`, its characters are lowercased, because GNU find lowercases the ends of a range
+/// when ignoring case. Otherwise `[A-z]` would match the characters between `Z` and `a` too.
+fn extract_bracket_expr(mut pattern: &str, caseless: bool) -> Option<(String, &str)> {
     // https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_13_01
     //
     //     If an open bracket introduces a bracket expression as in XBD RE Bracket Expression,
@@ -42,6 +57,7 @@ fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
     // attempt to parse that segment as a regex.  If that fails, we treat the '['
     // literally.
 
+    let fold = |ch| if caseless { to_lower(ch) } else { ch };
     let mut expr = "[".to_string();
 
     // https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html#tag_09_03_05
@@ -74,7 +90,7 @@ fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
                 if matches!(literal, '[' | ']' | '-' | '^' | '\\') {
                     expr.push('\\');
                 }
-                expr.push(literal);
+                expr.push(fold(literal));
             }
             '[' if chars.as_str().starts_with(['.', '=', ':']) => {
                 // https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html#tag_09_03_05
@@ -115,7 +131,7 @@ fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
                 expr.push(']');
                 break;
             }
-            ch => expr.push(ch),
+            ch => expr.push(fold(ch)),
         }
     }
 
@@ -128,7 +144,7 @@ fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
 
 /// Translate an fnmatch-style glob to a POSIX basic regex with backslash escapes
 /// enabled inside bracket expressions.
-fn glob_to_regex(pattern: &str) -> Option<String> {
+fn glob_to_regex(pattern: &str, caseless: bool) -> Option<String> {
     let mut regex = String::new();
 
     let mut chars = pattern.chars();
@@ -149,7 +165,7 @@ fn glob_to_regex(pattern: &str) -> Option<String> {
                 regex_push_literal(&mut regex, ch);
             }
             '[' => {
-                if let Some((expr, rest)) = extract_bracket_expr(chars.as_str()) {
+                if let Some((expr, rest)) = extract_bracket_expr(chars.as_str(), caseless) {
                     regex.push_str(&expr);
                     chars = rest.chars();
                 } else {
@@ -178,7 +194,7 @@ impl Pattern {
         };
 
         // As long as glob_to_regex() is correct, this should never fail
-        let regex = glob_to_regex(pattern).map(|r| parse_bre(&r, options).unwrap());
+        let regex = glob_to_regex(pattern, caseless).map(|r| parse_bre(&r, options).unwrap());
         Self { regex }
     }
 
@@ -195,7 +211,7 @@ mod tests {
 
     #[track_caller]
     fn assert_glob_regex(glob: &str, regex: &str) {
-        assert_eq!(glob_to_regex(glob).as_deref(), Some(regex));
+        assert_eq!(glob_to_regex(glob, false).as_deref(), Some(regex));
     }
 
     #[test]
@@ -273,7 +289,7 @@ mod tests {
     fn malformed_posix_class_with_multibyte_char() {
         for pat in ["[[:]é", "[[:a]é", "[[.]é", "[[:é]", "[[=]😀"] {
             assert!(
-                glob_to_regex(pat).is_some(),
+                glob_to_regex(pat, false).is_some(),
                 "panicked or rejected: {pat:?}"
             );
         }
@@ -281,7 +297,7 @@ mod tests {
 
     #[test]
     fn incomplete_escape() {
-        assert_eq!(glob_to_regex(r"foo\"), None);
+        assert_eq!(glob_to_regex(r"foo\", false), None);
     }
 
     #[test]
@@ -296,6 +312,33 @@ mod tests {
         assert!(Pattern::new(r"foo*BAR", true).matches("FOO--bar"));
 
         assert!(!Pattern::new(r"foo*BAR", true).matches("BAR--foo"));
+    }
+
+    #[rstest]
+    #[case("[A-z]", "aZ")]
+    #[case("[!A-z]", "5_èé")]
+    #[case("[a-Z]", "aZ")]
+    #[case("[Z-a5]", "5")]
+    #[case(r"[\A-\z]", "aZ")]
+    #[case("[[:digit:]A-z]", "5aZ")]
+    #[case("[A-_]", "")]
+    #[case("[+-Z]", "5_aZ")]
+    #[case("[É-é]", "é")]
+    fn caseless_ranges(#[case] glob: &str, #[case] expected: &str) {
+        let pattern = Pattern::new(glob, true);
+        let matches: String = "5_aZèé"
+            .chars()
+            .filter(|c| pattern.matches(&c.to_string()))
+            .collect();
+        assert_eq!(matches, expected);
+    }
+
+    #[test]
+    fn reversed_range_matches_nothing() {
+        let pattern = Pattern::new("[z-a5]", false);
+        assert!(pattern.matches("5"));
+        assert!(!pattern.matches("z"));
+        assert!(!pattern.matches("[z-a5]"));
     }
 
     #[test]

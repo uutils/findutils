@@ -5297,3 +5297,19 @@ fn find_accepts_time_zone_name_in_tz(#[case] tz: &str) {
         .succeeds()
         .stdout_only("21\n");
 }
+
+#[rstest::rstest]
+#[case("-iname", "[A-z]x")]
+#[case("-ipath", "*[A-z]x")]
+#[case("-iregex", ".*[A-z]x")]
+fn find_caseless_range_has_letters_only(#[case] test: &str, #[case] pattern: &str) {
+    let temp_dir = tempfile::tempdir().unwrap();
+    File::create(temp_dir.path().join("_x")).unwrap();
+    File::create(temp_dir.path().join("Bx")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[".", test, pattern])
+        .succeeds()
+        .stdout_only(fix_up_slashes("./Bx\n"));
+}
