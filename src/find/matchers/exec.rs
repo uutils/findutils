@@ -50,6 +50,13 @@ fn report_run_error(executable: &str, error: &std::io::Error, matcher_io: &mut M
     ));
 }
 
+#[cfg(unix)]
+fn execdir_access_error(dir: &Path) -> Option<std::io::Error> {
+    nix::unistd::access(dir, nix::unistd::AccessFlags::X_OK)
+        .err()
+        .map(|error| std::io::Error::from_raw_os_error(error as i32))
+}
+
 /// Reject a relative `$PATH` entry, which GNU find refuses for
 /// `-execdir`/`-okdir` since they run the command from the scanned directory.
 pub fn check_path_for_relative_entries(action: &str) -> Result<(), Box<dyn Error>> {
@@ -161,6 +168,17 @@ impl Matcher for SingleExecMatcher {
             };
         }
         if let Some(dir) = dir {
+            #[cfg(unix)]
+            if let Some(error) = execdir_access_error(dir) {
+                matcher_io.report(format_args!(
+                    "find: cannot enter directory '{}' to run command on '{}': {}",
+                    dir.display(),
+                    path_to_file.display(),
+                    strip_errno(&error)
+                ));
+                matcher_io.set_exit_code(1);
+                return false;
+            }
             command.current_dir(dir);
         }
         match command.status() {
@@ -238,6 +256,19 @@ impl MultiExecMatcher {
 impl Matcher for MultiExecMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         let (dir, path_to_file) = command_path(file_info, self.exec_in_parent_dir);
+        #[cfg(unix)]
+        if let Some(dir) = dir {
+            if let Some(error) = execdir_access_error(dir) {
+                matcher_io.report(format_args!(
+                    "find: cannot enter directory '{}' to run command on '{}': {}",
+                    dir.display(),
+                    path_to_file.display(),
+                    strip_errno(&error)
+                ));
+                matcher_io.set_exit_code(1);
+                return false;
+            }
+        }
         let mut pending = self.command.borrow_mut();
         if let Some(command) = pending.as_mut() {
             if command.try_arg(path_to_file.as_os_str()).is_ok() {
