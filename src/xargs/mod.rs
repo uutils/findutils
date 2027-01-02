@@ -911,6 +911,7 @@ where
 
         let mut result = vec![];
         let mut terminated_by_newline = false;
+        let mut previous_was_blank = false;
         // Whether we're inside an argument. This is *not* the same as
         // `!result.is_empty()`: quotes and escapes start an argument without
         // necessarily contributing any bytes to it, so `''` is a genuine empty
@@ -969,7 +970,9 @@ where
                 (None, c @ (b' ' | b'\t' | b'\n'))
                     if in_argument && (c == b'\n' || !self.whole_lines) =>
                 {
-                    terminated_by_newline = c == b'\n';
+                    // For -L, a trailing blank continues the line even when
+                    // escaped. With -I, a newline still ends the whole line.
+                    terminated_by_newline = c == b'\n' && (self.whole_lines || !previous_was_blank);
                     break;
                 }
                 // Any isspace() byte is skipped before an argument, but only
@@ -980,6 +983,7 @@ where
                     result.push(c);
                 }
             }
+            previous_was_blank = matches!(byte, b' ' | b'\t');
         }
         self.rd.consume(consumed);
 
@@ -2394,6 +2398,19 @@ mod tests {
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_soft("mn\t o"));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_soft("ab \""));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_soft("xy' z"));
+        assert_eq!(reader.next().unwrap(), None);
+    }
+
+    #[test]
+    fn test_whitespace_delimited_reader_escaped_blank_before_newline() {
+        let mut reader = WhitespaceDelimitedArgumentReader::new(ChunkReader::new(vec![
+            Chunk::Data(b"a\\ "),
+            Chunk::Data(b"\nb\\\t\n'c '\nd\n"),
+        ]));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_soft("a "));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_soft("b\t"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("c "));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("d"));
         assert_eq!(reader.next().unwrap(), None);
     }
 
