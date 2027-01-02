@@ -29,10 +29,11 @@ fn test_locate_closed_output_is_silent() {
     drop(reader);
     let output = Command::cargo_bin("locate")
         .unwrap()
-        .args(["test_data", DB_FLAG])
+        .args(["test_data", "--max-database-age=99999", DB_FLAG])
         .stdout(writer)
         .output()
         .unwrap();
+    assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
