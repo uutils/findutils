@@ -183,7 +183,7 @@ enum Patterns {
 impl Patterns {
     fn string(patterns: Vec<String>, ignore_case: bool) -> Self {
         let patterns = if ignore_case {
-            patterns.iter().map(|s| s.to_lowercase()).collect()
+            patterns.iter().map(|s| lowercase_chars(s)).collect()
         } else {
             patterns
         };
@@ -228,9 +228,16 @@ impl Patterns {
     }
 }
 
+/// Lowercases each character individually rather than with `str::to_lowercase`,
+/// whose context-dependent final sigma (`Σ` -> `ς`) can fold the same letter
+/// differently in a pattern and in a path.
+fn lowercase_chars(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
 fn fold_case(entry: &str, ignore_case: bool) -> Cow<'_, str> {
     if ignore_case {
-        Cow::Owned(entry.to_lowercase())
+        Cow::Owned(lowercase_chars(entry))
     } else {
         Cow::Borrowed(entry)
     }

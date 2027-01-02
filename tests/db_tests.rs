@@ -708,3 +708,36 @@ fn test_locate_limit_statistics_reports_every_database() {
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
+
+#[test]
+fn test_locate_ignore_case_final_sigma() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, "\0LOCATE02\0\0/gr/ΟΔΟΣ.txt\0".as_bytes()).unwrap();
+    let db_flag = format!("--database={}", db.display());
+
+    // str::to_lowercase turns a word-final Σ into ς while turning Σ before `.txt` into σ;
+    // lowercasing per character avoids this context-dependent mismatch.
+    for pattern in ["ΟΔΟΣ", "οδοσ"] {
+        let assert = Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .args(["-i", pattern, &db_flag])
+            .assert()
+            .success();
+        assert_eq!(
+            String::from_utf8_lossy(&assert.get_output().stdout),
+            "/gr/ΟΔΟΣ.txt\n"
+        );
+    }
+
+    // Also verify --all with -i.
+    let assert = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["-i", "--all", "ΟΔΟΣ", "TXT", &db_flag])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&assert.get_output().stdout),
+        "/gr/ΟΔΟΣ.txt\n"
+    );
+}
