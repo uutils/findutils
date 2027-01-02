@@ -718,26 +718,25 @@ fn test_locate_ignore_case_final_sigma() {
 
     // str::to_lowercase turns a word-final Σ into ς while turning Σ before `.txt` into σ;
     // lowercasing per character avoids this context-dependent mismatch.
-    for pattern in ["ΟΔΟΣ", "οδοσ"] {
-        let assert = Command::cargo_bin("locate")
+    for args in [
+        &["-i", "ΟΔΟΣ"][..],
+        &["-i", "οδοσ"],
+        &["-i", "--all", "ΟΔΟΣ", "TXT"],
+    ] {
+        Command::cargo_bin("locate")
             .expect("couldn't find locate binary")
-            .args(["-i", pattern, &db_flag])
+            .args(args)
+            .arg(&db_flag)
             .assert()
-            .success();
-        assert_eq!(
-            String::from_utf8_lossy(&assert.get_output().stdout),
-            "/gr/ΟΔΟΣ.txt\n"
-        );
+            .success()
+            .stdout("/gr/ΟΔΟΣ.txt\n");
     }
 
-    // Also verify --all with -i.
-    let assert = Command::cargo_bin("locate")
+    // Without -i the same lowercase pattern must still be case-sensitive.
+    Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
-        .args(["-i", "--all", "ΟΔΟΣ", "TXT", &db_flag])
+        .args(["οδοσ", &db_flag])
         .assert()
-        .success();
-    assert_eq!(
-        String::from_utf8_lossy(&assert.get_output().stdout),
-        "/gr/ΟΔΟΣ.txt\n"
-    );
+        .failure()
+        .stdout("");
 }
