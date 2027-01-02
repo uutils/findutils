@@ -3948,14 +3948,18 @@ fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expec
     fs::create_dir_all(temp_dir.path().join("b/inside")).unwrap();
     let (mut reader, writer) = std::io::pipe().unwrap();
     // stdout and stderr share one pipe, like `find ... 2>&1 | cat`.
-    ucmd()
-        .current_dir(temp_dir.path())
+    let mut cmd = ucmd();
+    // Only -ok reads stdin. Other actions may exit before the harness writes.
+    if action.contains(&"-ok") {
+        cmd.pipe_in("n\n");
+    }
+    cmd.current_dir(temp_dir.path())
         .args(&["b", "-maxdepth", "0", "-print"])
         .args(action)
-        .pipe_in("n\n")
         .set_stdout(writer.try_clone().unwrap())
         .set_stderr(writer)
         .run();
+    drop(cmd);
     let mut output = String::new();
     reader.read_to_string(&mut output).unwrap();
     assert!(output.starts_with(&format!("b\n{expected}")), "{output:?}");
