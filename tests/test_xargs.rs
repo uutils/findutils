@@ -965,7 +965,7 @@ fn xargs_stops_when_its_output_is_closed() {
         .pipe_in("left right")
         .set_stdout(writer)
         .fails_with_code(125)
-        .stderr_contains("killed with signal 13");
+        .stderr_is("xargs: echo: terminated by signal 13\n");
 }
 
 #[test]

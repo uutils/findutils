@@ -786,7 +786,10 @@ impl CommandBuilder<'_> {
                 match io::stdout().write_all(&line) {
                     Ok(()) => Ok(CommandResult::Success),
                     Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
-                        Err(CommandExecutionError::Killed { signal: SIGPIPE })
+                        Err(CommandExecutionError::Killed {
+                            program,
+                            signal: SIGPIPE,
+                        })
                     }
                     Err(e) => {
                         eprintln!("echo: write error: {}", strip_errno(&e));
