@@ -15,7 +15,7 @@ use std::env;
 use std::error::Error;
 use std::fs::Metadata;
 use std::io::IsTerminal;
-use std::io::{self, stderr, stdout, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, stderr, stdout, BufRead, BufReader, BufWriter, Read, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -173,20 +173,51 @@ impl Dependencies for StandardDependencies {
         // stdin is occupied (e.g. `find -files0-from - -ok rm {} \;`).
         // Otherwise fall back to stdin — BSD find's behaviour, and what we
         // want when stdin is a pipe supplying scripted responses.
-        // EOF and errors both yield None/Err, which unwrap_or_default turns
-        // into an empty string — treated as "declined", matching GNU find.
-        let response = if let Some(tty) = &self.tty {
-            // Deref through RefMut to get &mut BufReader so lines() can take
-            // it by value without moving out of the RefCell.
-            (&mut *tty.borrow_mut()).lines().next()
+        if let Some(tty) = &self.tty {
+            is_affirmative(&mut *tty.borrow_mut())
         } else {
-            std::io::stdin().lock().lines().next()
+            // Not through io::stdin(): its buffer would swallow the input
+            // after the answer, which later readers of stdin still need.
+            #[cfg(not(windows))]
+            let stdin = Ok::<_, io::Error>(RawStdin);
+            #[cfg(windows)]
+            let stdin = std::os::windows::io::AsHandle::as_handle(&io::stdin())
+                .try_clone_to_owned()
+                .map(std::fs::File::from);
+            stdin.is_ok_and(is_affirmative)
         }
-        .and_then(Result::ok)
-        .unwrap_or_default();
-
-        response.trim_start().starts_with(['y', 'Y'])
     }
+}
+
+/// Stdin without a buffer. Reading a duplicate of the descriptor as a `File`
+/// would also do, but std cannot duplicate one on WASI.
+#[cfg(not(windows))]
+struct RawStdin;
+
+#[cfg(not(windows))]
+impl Read for RawStdin {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        Ok(rustix::io::read(io::stdin(), buf)?)
+    }
+}
+
+/// Reads one line, or up to EOF, and returns whether it starts with 'y' or 'Y'
+/// after any whitespace. Takes bytes because the answer need not be UTF-8.
+// Reading byte by byte is the point: a buffer would take more than the line.
+#[allow(clippy::unbuffered_bytes)]
+fn is_affirmative(input: impl Read) -> bool {
+    let mut first = None;
+    // bytes() asks for one byte at a time and retries when interrupted.
+    for byte in input.bytes() {
+        match byte {
+            Ok(b'\n') => break,
+            Ok(byte) if first.is_none() && !byte.is_ascii_whitespace() => first = Some(byte),
+            Ok(_) => {}
+            // Any other error declines, as does EOF with nothing read.
+            Err(_) => return false,
+        }
+    }
+    matches!(first, Some(b'y' | b'Y'))
 }
 
 /// The result of parsing the command-line arguments into useful forms.
