@@ -4,6 +4,7 @@
 
 use std::{
     cell::RefCell,
+    ffi::OsStr,
     fmt::Display,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, stderr, BufRead, BufReader, BufWriter, Write},
@@ -387,25 +388,87 @@ fn write_database(
         return write_and_flush(&file, contents).map_err(|e| error("error writing", e));
     };
 
-    let result = write_and_flush(&file, contents)
+    // The file stays open, and so locked, until it has the database's name.
+    let written = write_and_flush(&file, contents)
         // Without this, a crash after the rename could leave an empty database.
-        .and_then(|()| file.sync_all())
-        .and_then(|()| {
-            drop(file);
-            match fs::rename(&temp, &target) {
-                // A mount point cannot be replaced, only written to.
-                Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
-                    fs::copy(&temp, &target)?;
-                    fs::remove_file(&temp)
-                }
-                result => result,
-            }
-        });
-    result.map_err(|e| {
+        .and_then(|()| file.sync_all());
+    // Windows may refuse to rename an open file.
+    #[cfg(not(unix))]
+    drop(file);
+    if let Err(e) = written {
         // The write error is the one worth reporting.
         let _ = fs::remove_file(&temp);
-        error("error writing", e)
-    })
+        return Err(error("error writing", e));
+    }
+    match fs::rename(&temp, &target) {
+        Ok(()) => {}
+        // A mount point cannot be replaced, only written to.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+            // The database is incomplete if this fails, so the temporary file is kept.
+            fs::copy(&temp, &target).map_err(|e| {
+                USimpleError::new(
+                    1,
+                    format!(
+                        "error writing '{}': {}, the new database is kept in '{}'",
+                        path.display(),
+                        strip_errno(&e),
+                        temp.display()
+                    ),
+                )
+            })?;
+            let _ = fs::remove_file(&temp);
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error("error writing", e));
+        }
+    }
+    remove_leftovers(&target);
+    Ok(())
+}
+
+/// Removes the temporary files which earlier runs have left beside `target`.
+fn remove_leftovers(target: &Path) {
+    let Some(name) = target.file_name() else {
+        return;
+    };
+    let dir = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !is_temp_name(&entry.file_name(), name) || !entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            continue;
+        }
+        let Ok(file) = File::open(entry.path()) else {
+            continue;
+        };
+        // A run which is still writing holds the lock.
+        if file.try_lock().is_ok() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `file_name` is `<database>.<process ID>.<attempt>.tmp`.
+fn is_temp_name(file_name: &OsStr, database: &OsStr) -> bool {
+    let number = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    file_name
+        .as_encoded_bytes()
+        .strip_prefix(database.as_encoded_bytes())
+        .and_then(|rest| rest.strip_prefix(b"."))
+        .and_then(|rest| rest.strip_suffix(b".tmp"))
+        .is_some_and(|rest| {
+            let mut parts = rest.split(|&b| b == b'.');
+            matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(pid), Some(attempt), None) if number(pid) && number(attempt)
+            )
+        })
 }
 
 /// Creates the file that is written and then renamed over `target`, or returns
@@ -439,12 +502,30 @@ fn create_temp(
         let temp = target.with_file_name(name);
         match options.open(&temp) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-            result => break (temp, result),
+            Ok(file) => {
+                // The lock tells other runs that the file is in use. One of them
+                // may have removed it before it was locked.
+                let _ = file.lock();
+                if temp.exists() {
+                    break (temp, Ok(file));
+                }
+                attempt += 1;
+            }
+            Err(e) => break (temp, Err(e)),
         }
     };
     let file = match file {
         Ok(file) => file,
-        Err(e) if old.is_some() && e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+        // The directory may not take a new file although the database can be written.
+        Err(e)
+            if old.is_some()
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+        {
+            return Ok(None)
+        }
         Err(e) => return Err(e),
     };
 

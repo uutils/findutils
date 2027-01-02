@@ -734,10 +734,16 @@ fn test_updatedb_failed_write_keeps_old_database() {
 // a killed run leaves its temporary file, and the next one can have the same process ID
 #[cfg(unix)]
 #[test]
-fn test_updatedb_ignores_leftover_temporary_file() {
+fn test_updatedb_removes_leftover_temporary_files() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let db_dir = tempfile::tempdir().unwrap();
     let db = db_dir.path().join("db");
+
+    // a run which is still writing holds a lock on its file
+    let in_use = std::fs::File::create(db_dir.path().join("db.1.0.tmp")).unwrap();
+    in_use.lock().unwrap();
+    std::fs::write(db_dir.path().join("db.2.0.tmp"), b"left over").unwrap();
+    std::fs::write(db_dir.path().join("db.old.tmp"), b"not ours").unwrap();
 
     // exec keeps the process ID of the shell
     Command::new("sh")
@@ -750,7 +756,12 @@ fn test_updatedb_ignores_leftover_temporary_file() {
         .success();
 
     assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
-    assert_eq!(std::fs::read_dir(db_dir.path()).unwrap().count(), 2);
+    let mut names: Vec<_> = std::fs::read_dir(db_dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["db", "db.1.0.tmp", "db.old.tmp"]);
 }
 
 #[cfg(unix)]
