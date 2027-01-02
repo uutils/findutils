@@ -3925,6 +3925,39 @@ fn find_stops_at_walk_error_when_stdout_pipe_is_closed() {
         ));
 }
 
+/// The write that fails is larger than the output buffer, which it leaves empty.
+#[rstest::rstest]
+#[case::exec_plus("-exec")]
+#[case::execdir_plus("-execdir")]
+#[cfg(unix)]
+fn find_skips_pending_batch_after_large_write_to_closed_pipe(#[case] action: &str) {
+    let temp_dir = Builder::new().prefix("find_closed_pipe").tempdir().unwrap();
+    let executed = temp_dir.path().join("executed");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0"])
+        .args(&[action, "touch", executed.to_str().unwrap(), "{}", "+"])
+        .args(&["-printf", &"y".repeat(100_000)])
+        .set_stdout(writer)
+        .run()
+        .no_stderr();
+    assert!(!executed.exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn find_skips_next_starting_point_when_pending_batch_finds_closed_pipe() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "missing", "-maxdepth", "0", "-print"])
+        .args(&["-exec", "echo", "{}", "+"])
+        .set_stdout(writer)
+        .succeeds()
+        .no_stderr();
+}
+
 #[test]
 #[cfg(unix)]
 fn find_runs_pending_batch_after_quit() {
@@ -3951,18 +3984,15 @@ fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expec
     fs::create_dir_all(temp_dir.path().join("b/inside")).unwrap();
     let (mut reader, writer) = std::io::pipe().unwrap();
     // stdout and stderr share one pipe, like `find ... 2>&1 | cat`.
-    let mut cmd = ucmd();
-    // Only -ok reads stdin. Other actions may exit before the harness writes.
-    if action.contains(&"-ok") {
-        cmd.pipe_in("n\n");
-    }
-    cmd.current_dir(temp_dir.path())
+    ucmd()
+        .current_dir(temp_dir.path())
         .args(&["b", "-maxdepth", "0", "-print"])
         .args(action)
+        .pipe_in("n\n")
+        .ignore_stdin_write_error()
         .set_stdout(writer.try_clone().unwrap())
         .set_stderr(writer)
         .run();
-    drop(cmd);
     let mut output = String::new();
     reader.read_to_string(&mut output).unwrap();
     assert!(output.starts_with(&format!("b\n{expected}")), "{output:?}");
