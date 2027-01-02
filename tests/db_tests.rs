@@ -709,6 +709,38 @@ fn test_locate_limit_statistics_reports_every_database() {
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
 
+#[test]
+fn test_locate_abbreviated_long_options() {
+    // Unambiguous prefixes of long options are accepted.
+    let assert = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--coun", "abbbc", DB_FLAG])
+        .assert()
+        .success();
+    assert_eq!(String::from_utf8_lossy(&assert.get_output().stdout), "2\n");
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--base", "abbbc", DB_FLAG])
+        .assert()
+        .success();
+
+    // A directory component matches a full path but cannot match a basename.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--base", "links/abbbc", DB_FLAG])
+        .assert()
+        .failure()
+        .stdout("");
+
+    // Ambiguous prefixes (--max-database-age vs --mmap) are still rejected.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--m", "abbbc", DB_FLAG])
+        .assert()
+        .failure();
+}
+
 // a path that find prints twice in a row must not hide the entries that follow it
 #[test]
 fn test_updatedb_repeated_path() {
