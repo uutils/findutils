@@ -2743,7 +2743,14 @@ fn find_with_user_and_group_numeric_id_leading_blanks() {
     let file_str = file_path.to_string_lossy().into_owned();
     let expected = format!("{file_str}\n");
 
-    for (pred, id) in [("-user", uid), ("-group", gid)] {
+    for (pred, id, error) in [
+        ("-user", uid, "invalid user name or UID argument to -user"),
+        (
+            "-group",
+            gid,
+            "invalid group name or GID argument to -group",
+        ),
+    ] {
         for arg in [format!(" {id}"), format!("\t  {id}")] {
             ucmd()
                 .args(&[file_str.as_str(), pred, arg.as_str()])
@@ -2757,6 +2764,7 @@ fn find_with_user_and_group_numeric_id_leading_blanks() {
             ucmd()
                 .args(&[file_str.as_str(), pred, bad.as_str()])
                 .fails()
+                .stderr_contains(format!("{error}: '{bad}'"))
                 .no_stdout();
         }
     }

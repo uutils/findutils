@@ -489,10 +489,8 @@ fn convert_arg_to_comparable_value_and_suffix(
     )))
 }
 
-/// Parses a numeric UID or GID for `-user` and `-group`, allowing leading
-/// ASCII whitespace (matching POSIX C `isspace`: space, tab, newline,
-/// vertical tab, form feed, carriage return) while rejecting trailing
-/// characters and negative values.
+/// Parses the numeric ID of `-user` and `-group`. Leading blanks are accepted,
+/// with `\x0b` added as `is_ascii_whitespace` does not include it.
 fn parse_numeric_id(value: &str) -> Option<u32> {
     let trimmed = value.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
     trimmed.parse::<u32>().ok()
