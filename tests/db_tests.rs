@@ -411,6 +411,21 @@ fn test_updatedb() {
 }
 
 #[test]
+fn test_updatedb_rejects_trailing_slash_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("db");
+    let result = Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/tmp /var/tmp/"])
+        .arg(format!("--output={}", db.display()))
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(stderr.contains("/var/tmp/: pruned paths should not contain trailing slashes"));
+    assert!(!db.exists());
+}
+
+#[test]
 fn test_updatedb_invalid_flag() {
     Command::cargo_bin("updatedb")
         .expect("couldn't find updatedb binary")
