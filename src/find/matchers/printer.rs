@@ -4,10 +4,9 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::fs::File;
 use std::io::Write;
 
-use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry};
+use super::{Matcher, MatcherIO, OutputFile, StdoutErrors, WalkEntry};
 
 pub enum PrintDelimiter {
     Newline,
@@ -26,12 +25,12 @@ impl std::fmt::Display for PrintDelimiter {
 /// This matcher just prints the name of the file to stdout.
 pub struct Printer {
     delimiter: PrintDelimiter,
-    output_file: Option<File>,
+    output_file: Option<OutputFile>,
     stdout_errors: StdoutErrors,
 }
 
 impl Printer {
-    pub fn new(delimiter: PrintDelimiter, output_file: Option<File>) -> Self {
+    pub fn new(delimiter: PrintDelimiter, output_file: Option<OutputFile>) -> Self {
         Self {
             delimiter,
             output_file,
@@ -51,28 +50,19 @@ impl Printer {
 
         let result = result.and_then(|()| write!(out, "{}", self.delimiter));
         if let Err(e) = result {
-            if self.output_file.is_none() {
+            if let Some(output_file) = &self.output_file {
+                output_file.handle_error(&e, matcher_io);
+            } else {
                 self.stdout_errors.handle(&e, matcher_io);
-                return;
             }
-            if e.kind() == std::io::ErrorKind::BrokenPipe {
-                matcher_io.quit();
-                return;
-            }
-            matcher_io.report(format_args!(
-                "Error writing {:?} for {}",
-                file_info.path().to_string_lossy(),
-                e
-            ));
-            matcher_io.set_exit_code(1);
         }
     }
 }
 
 impl Matcher for Printer {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        if let Some(file) = &self.output_file {
-            self.print(file_info, matcher_io, file);
+        if let Some(output_file) = &self.output_file {
+            self.print(file_info, matcher_io, &output_file.file);
         } else {
             self.print(
                 file_info,
@@ -90,6 +80,8 @@ impl Matcher for Printer {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::*;
     use crate::find::matchers::tests::get_dir_entry_for;
     use crate::find::tests::fix_up_slashes;
@@ -147,7 +139,10 @@ mod tests {
             .unwrap();
         let output_path = temp_dir.path().join("out");
         let output_file = if writes_file {
-            Some(File::create(&output_path).unwrap())
+            Some(OutputFile::new(
+                File::create(&output_path).unwrap(),
+                &output_path,
+            ))
         } else {
             None
         };
@@ -170,7 +165,10 @@ mod tests {
         let dev_full = File::open("/dev/full").unwrap();
         let abbbc = get_dir_entry_for("./test_data/simple", "abbbc");
 
-        let matcher = Printer::new(PrintDelimiter::Newline, Some(dev_full));
+        let matcher = Printer::new(
+            PrintDelimiter::Newline,
+            Some(OutputFile::new(dev_full, "/dev/full")),
+        );
         let deps = FakeDependencies::new();
 
         assert!(matcher.matches(&abbbc, &mut deps.new_matcher_io()));

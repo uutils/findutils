@@ -3621,6 +3621,32 @@ fn find_fprintf_reports_write_error() {
     assert!(!stderr.contains("panicked"));
 }
 
+/// Unlike a closed standard output, a closed output file does not end the walk.
+#[rstest::rstest]
+#[case::fprint(&["-fprint", "/dev/fd/0"])]
+#[case::fprint0(&["-fprint0", "/dev/fd/0"])]
+#[case::fprintf(&["-fprintf", "/dev/fd/0", "%p\n"])]
+#[case::shared(&["-fprint", "/dev/fd/0", "-fprintf", "/dev/fd/0", "%p\n"])]
+#[cfg(target_os = "linux")]
+fn find_reports_closed_output_file_once_and_carries_on(#[case] action: &[&str]) {
+    let temp_dir = Builder::new().prefix("closed_output").tempdir().unwrap();
+    for name in ["a", "b"] {
+        File::create(temp_dir.path().join(name)).unwrap();
+    }
+    // Only the write end is left, as the standard input of find.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-type", "f"])
+        .args(action)
+        .arg("-delete")
+        .set_stdin(writer)
+        .fails_with_code(1)
+        .stderr_only(format!("{PROGRAM}: '/dev/fd/0': Broken pipe\n"));
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn find_used() {
@@ -3942,7 +3968,7 @@ fn find_runs_pending_batch_after_quit() {
 #[case::printf(&["-printf", "%.3000000000p"], "find: 'standard output': Value too large")]
 #[case::ok(&["-ok", "echo", "{}", ";"], "< echo ... b > ? ")]
 #[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nError getting file size")]
-#[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: /dev/full: "))]
+#[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: '/dev/full': "))]
 #[cfg(unix)]
 fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expected: &str) {
     use std::io::Read;

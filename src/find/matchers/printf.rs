@@ -6,12 +6,11 @@
 
 use std::borrow::Cow;
 use std::error::Error;
-use std::fs::File;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
-use super::{FileType, Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
+use super::{FileType, Matcher, MatcherIO, OutputFile, StdoutErrors, WalkEntry, WalkError};
 
 #[cfg(unix)]
 use std::os::unix::prelude::MetadataExt;
@@ -794,12 +793,12 @@ fn format_directive<'entry>(
 /// find's printf syntax.
 pub struct Printf {
     format: FormatString,
-    output_file: Option<(File, PathBuf)>,
+    output_file: Option<OutputFile>,
     stdout_errors: StdoutErrors,
 }
 
 impl Printf {
-    pub fn new(format: &str, output_file: Option<(File, PathBuf)>) -> Result<Self, Box<dyn Error>> {
+    pub fn new(format: &str, output_file: Option<OutputFile>) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             format: FormatString::parse(format)?,
             output_file,
@@ -878,29 +877,20 @@ impl Printf {
     }
 
     fn handle_output_error(&self, error: &std::io::Error, matcher_io: &mut MatcherIO) {
-        let Some((_, path)) = &self.output_file else {
+        let Some(output_file) = &self.output_file else {
             // Not every error is a failed write: keep this one after the output.
             matcher_io.flush_output();
             self.stdout_errors.handle(error, matcher_io);
             return;
         };
-        if error.kind() == std::io::ErrorKind::BrokenPipe {
-            matcher_io.quit();
-            return;
-        }
-        matcher_io.report(format_args!(
-            "{}: {}: {error}",
-            crate::find::program_name(),
-            path.display()
-        ));
-        matcher_io.set_exit_code(1);
+        output_file.handle_error(error, matcher_io);
     }
 }
 
 impl Matcher for Printf {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        let result = if let Some((file, _)) = &self.output_file {
-            self.print(file_info, matcher_io.starting_point, file)
+        let result = if let Some(output_file) = &self.output_file {
+            self.print(file_info, matcher_io.starting_point, &output_file.file)
         } else {
             self.print(
                 file_info,
@@ -1431,7 +1421,10 @@ mod tests {
             .unwrap();
         let output_path = temp_dir.path().join("out");
         let output_file = if writes_file {
-            Some((File::create(&output_path).unwrap(), output_path.clone()))
+            Some(OutputFile::new(
+                File::create(&output_path).unwrap(),
+                &output_path,
+            ))
         } else {
             None
         };
