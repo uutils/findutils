@@ -2626,6 +2626,7 @@ mod tests {
         assert!(parse_delimiter("\\0400").is_err());
         assert!(parse_delimiter("\\8").is_err());
         assert!(parse_delimiter("\\09").is_err());
+        assert!(parse_delimiter("\\xg").is_err());
         assert!(parse_delimiter("abc").is_err());
     }
 
