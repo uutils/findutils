@@ -270,6 +270,15 @@ fn xargs_max_lines() {
 }
 
 #[test]
+fn xargs_max_lines_escaped_blank_before_newline() {
+    ucmd()
+        .arg("-L1")
+        .pipe_in("a\\ \nb\\\t\nc\n'd '\ne\n")
+        .succeeds()
+        .stdout_only("a  b\t c\nd \ne\n");
+}
+
+#[test]
 fn xargs_max_lines_l_value_must_be_attached() {
     // `-l` only takes an attached value, so `echo` is the command here.
     ucmd()
