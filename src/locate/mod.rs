@@ -361,6 +361,7 @@ fn uu_app() -> Command {
         .arg(
             Arg::new("follow")
                 .short('L')
+                .long("follow")
                 .action(ArgAction::SetTrue)
                 .overrides_with("nofollow"),
         )
@@ -368,6 +369,7 @@ fn uu_app() -> Command {
             Arg::new("nofollow")
                 .short('P')
                 .short_alias('H')
+                .long("nofollow")
                 .action(ArgAction::SetTrue)
                 .overrides_with("follow"),
         )

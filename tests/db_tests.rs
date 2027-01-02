@@ -709,6 +709,57 @@ fn test_locate_limit_statistics_reports_every_database() {
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
 
+#[test]
+fn test_locate_follow_and_nofollow_long_options() {
+    for flag in ["--follow", "--nofollow"] {
+        Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .args([flag, "abbbc", DB_FLAG])
+            .assert()
+            .success();
+    }
+
+    // Verify broken-symlink behavior and last-flag-wins overrides with --existing.
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("dangling");
+    #[cfg(unix)]
+    let symlink_res = std::os::unix::fs::symlink(dir.path().join("missing"), &link);
+    #[cfg(windows)]
+    let symlink_res = std::os::windows::fs::symlink_file(dir.path().join("missing"), &link);
+    #[cfg(windows)]
+    if matches!(&symlink_res, Err(e) if e.raw_os_error() == Some(1314)) {
+        // Windows may require SeCreateSymbolicLinkPrivilege.
+        return;
+    }
+    symlink_res.unwrap();
+
+    let db = dir.path().join("db");
+    let mut contents = b"\0LOCATE02\0\0".to_vec();
+    contents.extend_from_slice(link.to_string_lossy().as_bytes());
+    contents.push(0);
+    std::fs::write(&db, contents).unwrap();
+    let db_flag = format!("--database={}", db.display());
+
+    // --follow resolves symlinks, so a broken symlink does not exist; --nofollow
+    // checks the link itself. The last flag wins across long and short forms.
+    for (args, expected) in [
+        (&["--follow"][..], 1),
+        (&["--nofollow"], 0),
+        (&["-P", "--follow"], 1),
+        (&["-L", "--nofollow"], 0),
+    ] {
+        // A usage error also exits with 1, but it writes to stderr.
+        Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .arg("--existing")
+            .args(args)
+            .args(["dangling", &db_flag])
+            .assert()
+            .code(expected)
+            .stderr("");
+    }
+}
+
 // a path that find prints twice in a row must not hide the entries that follow it
 #[test]
 fn test_updatedb_repeated_path() {
