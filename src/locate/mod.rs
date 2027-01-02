@@ -14,9 +14,10 @@ use std::{
 
 use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
-use onig::{Regex, RegexOptions, Syntax};
+use onig::Regex;
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
+use uucore::i18n::UEncoding;
 
 use crate::{find::matchers::RegexType, updatedb::DbFormat};
 
@@ -240,25 +241,6 @@ pub struct ParsedInfo {
     config: Config,
 }
 
-fn make_regex(ty: RegexType, config: &Config, pattern: &str) -> Result<Regex, onig::Error> {
-    let syntax = match ty {
-        RegexType::Emacs => Syntax::emacs(),
-        RegexType::Grep => Syntax::grep(),
-        RegexType::PosixBasic => Syntax::posix_basic(),
-        RegexType::PosixExtended => Syntax::posix_extended(),
-    };
-
-    Regex::with_options(
-        pattern,
-        if config.ignore_case {
-            RegexOptions::REGEX_OPTION_IGNORECASE
-        } else {
-            RegexOptions::REGEX_OPTION_NONE
-        },
-        syntax,
-    )
-}
-
 impl TryFrom<ArgMatches> for ParsedInfo {
     type Error = Error;
 
@@ -316,7 +298,8 @@ impl TryFrom<ArgMatches> for ParsedInfo {
         }) {
             let mut compiled = Vec::with_capacity(patterns.len());
             for pattern in patterns {
-                let regex = make_regex(ty, &config, &pattern)
+                let regex = ty
+                    .compile(&pattern, config.ignore_case, UEncoding::Utf8)
                     .map_err(|e| Error::InvalidRegex(format!("{pattern}: {e}")))?;
                 compiled.push(regex);
             }

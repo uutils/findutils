@@ -5,3 +5,5 @@ target
 .settings
 test_data/links/link-*
 /public/
+/fuzz/artifacts/
+/fuzz/corpus/

@@ -136,6 +136,82 @@ fn xargs_null_conflict() {
         .stdout_only("ab c\nd\tef\n");
 }
 
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["a\n\nb\n"])]
+#[case::comma(&["-d,"], "a,,b,", &["a\n\nb\n"])]
+#[case::newline(&["-d\\n"], "a\n\nb", &["a\n\nb\n"])]
+#[case::leading_and_trailing(&["-0"], "\0a\0\0", &["\na\n\n"])]
+#[case::no_run_if_empty(&["-0", "-r"], "\0", &["\n"])]
+#[case::max_args(&["-0", "-n2"], "a\0\0b\0", &["a\n\n", "b\n"])]
+#[case::max_lines_comma(&["-d,", "-L2"], "a,,b,", &["a\n\n", "b\n"])]
+#[case::max_lines_newline(&["-d\\n", "-L2"], "a\n\nb\n", &["a\n\n", "b\n"])]
+fn xargs_delimiter_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_batches: &[&str],
+) {
+    let expected: String = expected_batches
+        .iter()
+        .map(|batch| ["args=\n--no_print_cwd\n", batch].concat())
+        .collect();
+    ucmd()
+        .args(options)
+        .args(&[
+            path_to_testing_commandline().as_str(),
+            "-",
+            "--no_print_cwd",
+        ])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["xay", "xy", "xby"])]
+#[case::comma(&["-d,"], "a,,b,", &["xay", "xy", "xby"])]
+#[case::newline(&["-d\\n"], "a\n\nb\n", &["xay", "xy", "xby"])]
+// Without -0 or -d, -I reads lines and skips empty ones.
+#[case::no_delimiter(&[], "a\n\nb\n", &["xay", "xby"])]
+fn xargs_replace_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_args: &[&str],
+) {
+    let expected: String = expected_args
+        .iter()
+        .map(|arg| ["args=\n--no_print_cwd\n", arg, "\n"].concat())
+        .collect();
+    ucmd()
+        .args(options)
+        .args(&["-I{}", &path_to_testing_commandline()])
+        .args(&["-", "--no_print_cwd", "x{}y"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// echo plus its terminator takes five bytes; the empty argument takes one.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::comma_8("-d,", "8", "a,,b,", "a \nb\n")]
+#[case::comma_9("-d,", "9", "a,,b,", "a \nb\n")]
+#[case::comma_10("-d,", "10", "a,,b,", "a  b\n")]
+#[case::newline_8("-d\\n", "8", "a\n\nb\n", "a \nb\n")]
+#[case::newline_9("-d\\n", "9", "a\n\nb\n", "a \nb\n")]
+#[case::newline_10("-d\\n", "10", "a\n\nb\n", "a  b\n")]
+fn xargs_explicit_delimiter_size_limit_empty_items(
+    #[case] option: &str,
+    #[case] limit: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    ucmd()
+        .args(&[option, "-s", limit])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn xargs_if_empty() {
     // Should echo at least once still.
@@ -252,6 +328,26 @@ fn xargs_max_args_lines_conflict() {
 }
 
 #[test]
+fn xargs_max_lines_long_option_is_the_long_form_of_l() {
+    // The value is optional and must be attached, so `echo` is the command.
+    ucmd()
+        .args(&["--max-lines", "echo", "-"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_only("- u v\n- w\n");
+
+    ucmd()
+        .args(&["-n3", "--max-lines=1"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_is("u v\nw\n")
+        .stderr_is(
+            "xargs: warning: options --max-args and --max-lines/-l are mutually \
+             exclusive, ignoring previous --max-args value\n",
+        );
+}
+
+#[test]
 fn xargs_conflicting_options_warning_names_options() {
     ucmd()
         .args(&["-L3", "-n1"])
@@ -335,6 +431,31 @@ fn xargs_conflicting_options_warning_names_options() {
         .pipe_in("w\n")
         .succeeds()
         .stdout_only("<w>\n");
+}
+
+#[test]
+fn xargs_each_max_args_value_is_checked_against_replace() {
+    // -n4 already overrode -I, so the later -n1 applies.
+    ucmd()
+        .args(&["-I", "%%", "-n4", "-n1", "echo", "<%%>"])
+        .pipe_in("u v\n")
+        .succeeds()
+        .stdout_is("<%%> u\n<%%> v\n")
+        .stderr_is(
+            "xargs: warning: options --replace and --max-args/-n are mutually \
+             exclusive, ignoring previous --replace value\n",
+        );
+
+    // -I overrides -n4, and the later -n1 is silently ignored.
+    ucmd()
+        .args(&["-n4", "-I", "%%", "-n1", "echo", "<%%>"])
+        .pipe_in("u v\n")
+        .succeeds()
+        .stdout_is("<u v>\n")
+        .stderr_is(
+            "xargs: warning: options --max-args and --replace/-I/-i are mutually \
+             exclusive, ignoring previous --max-args value\n",
+        );
 }
 
 #[test]
@@ -706,6 +827,50 @@ fn xargs_exec_urgent_failure_parallel() {
 }
 
 #[test]
+fn xargs_parallel_runs_all_commands_before_a_failure() {
+    // The seventh line gets too long once it replaces both `{}`. The lines
+    // before it still have to run and the one after it must not. Repeated, as
+    // the threads may start in any order.
+    let input = format!("a\nb\nc\nd\ne\nf\n{}\ng\n", "y".repeat(60));
+    for _ in 0..50 {
+        let result = ucmd()
+            .args(&["-P0", "-s100", "-I{}", "echo", "{}", "{}"])
+            .pipe_in(input.clone())
+            .fails_with_code(1);
+        // On macOS, echo writes each argument on its own.
+        let mut letters: Vec<_> = result.stdout_str().split_whitespace().collect();
+        letters.sort_unstable();
+        assert_eq!(letters.concat(), "aabbccddeeff");
+    }
+}
+
+#[test]
+fn xargs_parallel_runs_all_commands_before_exit_255() {
+    // Every command writes a file, the last one exits with 255.
+    let input = format!("{}--exit_with_urgent_failure", "x ".repeat(30));
+    for _ in 0..20 {
+        let temp_dir = tempfile::tempdir().unwrap();
+        ucmd()
+            .args(&["-P0", "-n1", &path_to_testing_commandline()])
+            .arg(temp_dir.path())
+            .pipe_in(input.clone())
+            .fails_with_code(124);
+        assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 31);
+    }
+}
+
+#[test]
+fn xargs_parallel_failure_wins_over_input_error() {
+    for procs in ["-P1", "-P2", "-P0"] {
+        ucmd()
+            .args(&[procs, "-n1", "this-file-does-not-exist"])
+            .pipe_in("a 'b")
+            .fails_with_code(127)
+            .no_stdout();
+    }
+}
+
+#[test]
 fn xargs_parallel_zero() {
     // `-P 0` runs as many commands at once as possible.
     for arg in ["-P0", "--max-procs=0"] {
@@ -754,6 +919,46 @@ fn xargs_exec_negative_parallel() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn xargs_reports_output_errors() {
+    let full = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+
+    for option in ["--help", "--version"] {
+        ucmd()
+            .arg(option)
+            .set_stdout(full())
+            .fails_with_code(1)
+            .stderr_contains("write error: No space left on device");
+    }
+
+    // Without a command the output is written by xargs itself.
+    ucmd()
+        .arg("-n1")
+        .pipe_in("left right")
+        .set_stdout(full())
+        .fails_with_code(123)
+        .stderr_is("echo: write error: No space left on device\n".repeat(2));
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_stops_when_its_output_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .arg("-n1")
+        .pipe_in("left right")
+        .set_stdout(writer)
+        .fails_with_code(125)
+        .stderr_contains("killed with signal 13");
+}
+
+#[test]
 fn xargs_exec_not_found() {
     ucmd()
         .args(&["this-file-does-not-exist"])
@@ -793,6 +998,52 @@ fn xargs_verbose_quotes_like_a_shell() {
         .succeeds()
         .no_stdout()
         .stderr_is("true '' 'x=1' a 'b c' 'd$e' \"it's\" 'f'$'\\t''g'\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_keeps_non_utf8_bytes() {
+    // Without a command, the items are echoed back unchanged.
+    ucmd()
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz\n");
+
+    ucmd()
+        .args(&["-0", "printf", "%s-"])
+        .pipe_in(b"q\xffz\0".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-d", "x", "printf", "%s-"])
+        .pipe_in(b"q\xffzx".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-I{}", "printf", "%s-", "a{}b"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"aq\xffzb-");
+
+    // -t shell-quotes the bytes that are not valid UTF-8.
+    ucmd()
+        .args(&["-t", "printf", "%s-"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-")
+        .stderr_is("printf %s- 'q'$'\\377''z'\n");
+}
+
+#[test]
+fn xargs_replace_empty_pattern() {
+    // As in GNU xargs, `-I ''` replaces an argument that is exactly empty.
+    ucmd()
+        .args(&["-I", "", "echo", "", "a-b"])
+        .pipe_in("x\ny\n")
+        .succeeds()
+        .stdout_is("x a-b\ny a-b\n");
 }
 
 #[test]
@@ -850,6 +1101,14 @@ fn xargs_unterminated_quote() {
         .fails_with_code(1)
         .stderr_contains("unmatched single quote")
         .stdout_is("m1 m2\n");
+
+    // -L implies -x, so an incomplete -L batch is dropped on a bad quote.
+    ucmd()
+        .args(&["-L2", "echo"])
+        .pipe_in("a\nb \"c\n")
+        .fails_with_code(1)
+        .stderr_contains("unmatched double quote")
+        .no_stdout();
 
     // No argument was read before the quote, so there is nothing to run.
     ucmd()
@@ -1353,6 +1612,98 @@ fn xargs_eof_seekable_stdin() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "h1\nh2\nh3\n");
 }
 
+/// Runs `xargs` on five commands that each log their start and then wait for
+/// `gate` to go away, and hands the process and a way to count the commands
+/// started so far to `check`. Returns the exit status once the gate is open.
+#[cfg(unix)]
+fn with_gated_commands(
+    options: &[&str],
+    check: impl FnOnce(nix::unistd::Pid, &dyn Fn(usize)),
+) -> std::process::ExitStatus {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let items = dir.path().join("items");
+    std::fs::write(&items, "v w x y z").unwrap();
+    let gate = dir.path().join("gate");
+    std::fs::write(&gate, "").unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_xargs"))
+        .current_dir(dir.path())
+        .arg("-a")
+        .arg(&items)
+        .args(options)
+        .args(["-n1", "sh", "-c"])
+        .arg("echo >> started; while [ -e gate ]; do sleep 0.02; done")
+        .spawn()
+        .unwrap();
+    let started = || std::fs::read(dir.path().join("started")).map_or(0, |log| log.len());
+    // Waits for `expected` commands, then makes sure that no other one follows.
+    let expect_started = |expected: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while started() < expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(started(), expected);
+    };
+    check(
+        nix::unistd::Pid::from_raw(child.id().try_into().unwrap()),
+        &expect_started,
+    );
+    std::fs::remove_file(gate).unwrap();
+    child.wait().unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_sigusr1_raises_max_procs() {
+    use nix::sys::signal::{kill, Signal};
+
+    let status = with_gated_commands(&["-P1"], |xargs, expect_started| {
+        expect_started(1);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(2);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(3);
+    });
+    assert!(status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_sigusr2_lowers_max_procs_down_to_one() {
+    use nix::sys::signal::{kill, Signal};
+
+    let status = with_gated_commands(&["-P2"], |xargs, expect_started| {
+        expect_started(2);
+        // The limit stops at one, so raising it twice leaves room for a third.
+        for _ in 0..3 {
+            kill(xargs, Signal::SIGUSR2).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(2);
+        kill(xargs, Signal::SIGUSR1).unwrap();
+        expect_started(3);
+    });
+    assert!(status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_without_max_procs_is_killed_by_sigusr() {
+    use nix::sys::signal::{kill, Signal};
+    use std::os::unix::process::ExitStatusExt;
+
+    for signal in [Signal::SIGUSR1, Signal::SIGUSR2] {
+        let status = with_gated_commands(&[], |xargs, expect_started| {
+            expect_started(1);
+            kill(xargs, signal).unwrap();
+        });
+        assert_eq!(status.signal(), Some(signal as i32));
+    }
+}
+
 #[test]
 fn xargs_max_lines_does_not_split_line_over_size_limit() {
     // With -L, a line that does not fit in -s is an error, not split into
@@ -1366,7 +1717,7 @@ fn xargs_max_lines_does_not_split_line_over_size_limit() {
             .args(&args)
             .pipe_in("abc def\n")
             .fails_with_code(1)
-            .stderr_contains("Error:")
+            .stderr_contains("Argument too large")
             .no_stdout();
     }
 
@@ -1375,7 +1726,7 @@ fn xargs_max_lines_does_not_split_line_over_size_limit() {
         .args(&["-L1", "-s11"])
         .pipe_in("abc\ndef ghi\n")
         .fails_with_code(1)
-        .stderr_contains("Error:")
+        .stderr_contains("Argument too large")
         .stdout_is("abc\n");
 
     // A later -n overrides -L, so the line may be split again.

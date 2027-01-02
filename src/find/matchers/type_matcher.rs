@@ -42,7 +42,7 @@ fn parse(type_string: &str, mode: &str) -> Result<FileType, Box<dyn Error>> {
         }
         _ => {
             return Err(From::from(format!(
-                "Unrecognised type argument {type_string}"
+                "Unknown argument to {mode}: {type_string}"
             )))
         }
     };
@@ -105,9 +105,15 @@ fn type_creator(type_string: &str, mode: &str) -> Result<HashSet<FileType>, Box<
     let mut file_types = std::collections::HashSet::new();
 
     if type_string.contains(',') {
-        for part in type_string.split(',') {
+        let parts: Vec<&str> = type_string.split(',').collect();
+        for (index, part) in parts.iter().enumerate() {
             if part.is_empty() {
-                return Err(From::from(format!("Last file type in list argument to {mode} is missing, i.e., list is ending on: ','")));
+                // Only a single trailing comma is a missing last type; an
+                // empty type elsewhere makes the comma itself the bad argument.
+                if index + 1 == parts.len() && index > 0 {
+                    return Err(From::from(format!("Last file type in list argument to {mode} is missing, i.e., list is ending on: ','")));
+                }
+                return Err(From::from(format!("Unknown argument to {mode}: ,")));
             }
             let file_type = parse(part, mode)?;
             if !file_types.insert(file_type) {

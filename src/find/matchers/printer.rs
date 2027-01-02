@@ -5,10 +5,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::fs::File;
-use std::io::{stderr, Write};
-
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
+use std::io::Write;
 
 use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry};
 
@@ -48,30 +45,25 @@ impl Printer {
     }
 
     fn print(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO, mut out: impl Write) {
-        // Unix paths are byte strings: a lossy conversion can name a different file.
-        #[cfg(unix)]
-        let result = out.write_all(file_info.path().as_os_str().as_bytes());
-        #[cfg(not(unix))]
-        let result = write!(out, "{}", file_info.path().to_string_lossy());
+        // Like -printf and -fprintf, keep the original path bytes on Unix and WASI.
+        // Replacing invalid bytes can change which file the path names.
+        let result = out.write_all(&uucore::os_str_as_bytes_lossy(file_info.path().as_os_str()));
 
-        let result = result
-            .and_then(|()| write!(out, "{}", self.delimiter))
-            .and_then(|()| out.flush());
+        let result = result.and_then(|()| write!(out, "{}", self.delimiter));
         if let Err(e) = result {
             if self.output_file.is_none() {
                 self.stdout_errors.handle(&e, matcher_io);
                 return;
             }
             if e.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+                matcher_io.quit();
+                return;
             }
-            writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "Error writing {:?} for {}",
                 file_info.path().to_string_lossy(),
                 e
-            )
-            .unwrap();
+            ));
             matcher_io.set_exit_code(1);
         }
     }
@@ -142,6 +134,7 @@ mod tests {
     ) {
         use crate::find::matchers::Follow;
         use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
         use tempfile::Builder;
 
         // The input entry is synthetic because filesystems such as APFS reject

@@ -4,14 +4,12 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::{
-    fs::read_dir,
-    io::{self, stderr, Write},
-};
+use std::io;
 
 use uucore::error::strip_errno;
+use walkdir::cursor::ReadDirBuffer;
 
-use super::{Matcher, MatcherIO, WalkEntry};
+use super::{entry::open_dir, Matcher, MatcherIO, WalkEntry};
 
 pub struct EmptyMatcher;
 
@@ -29,7 +27,11 @@ impl Matcher for EmptyMatcher {
                 .map(|meta| meta.len() == 0)
                 .map_err(io::Error::from)
         } else if file_info.file_type().is_dir() {
-            read_dir(file_info.path()).map(|mut it| it.next().is_none())
+            // Reading the directory renews its access time, so get the metadata first.
+            let _ = file_info.metadata();
+            open_dir(file_info.path())
+                .and_then(|dir| dir.read_dir(ReadDirBuffer::new())?.advance())
+                .map(|has_entry| !has_entry)
         } else {
             Ok(false)
         };
@@ -37,13 +39,12 @@ impl Matcher for EmptyMatcher {
         result.unwrap_or_else(|err| {
             // Like GNU find, report the error, treat the file as not empty
             // and exit with status 1.
-            let _ = writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "{}: '{}': {}",
                 crate::find::program_name(),
                 file_info.path().display(),
                 strip_errno(&err)
-            );
+            ));
             matcher_io.set_exit_code(1);
             false
         })

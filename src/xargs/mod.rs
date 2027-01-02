@@ -10,7 +10,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Display,
     fs,
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -20,14 +20,22 @@ use std::{
 };
 
 use clap::{crate_version, error::ErrorKind, Arg, ArgAction};
-use rayon::iter::{ParallelBridge as _, ParallelIterator as _};
 use uucore::error::strip_errno;
+use uucore::os_str_as_bytes_lossy;
 use uucore::quoting_style::locale_aware_shell_escape;
 
 #[cfg(unix)]
 use argmax::Command as ExecCommand;
+#[cfg(unix)]
+use signal_hook::{
+    consts::{SIGUSR1, SIGUSR2},
+    iterator::Signals,
+};
 #[cfg(not(unix))]
 use std::process::Command as ExecCommand;
+
+/// The signal that ends a command writing to a closed pipe.
+const SIGPIPE: i32 = 13;
 
 mod options {
     pub const COMMAND: &str = "COMMAND";
@@ -170,6 +178,46 @@ impl Clone for LimiterCollection {
                 .collect(),
         }
     }
+}
+
+/// Turns the bytes of an input item into an argument. They are passed on
+/// unchanged where the platform allows arbitrary bytes in arguments.
+fn os_string_from_input(bytes: Vec<u8>) -> OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        match String::from_utf8(bytes) {
+            Ok(s) => s.into(),
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned().into(),
+        }
+    }
+}
+
+/// Replaces every occurrence of `pattern` in `arg` with `replacement`,
+/// working on bytes so that arguments that are not valid UTF-8 survive.
+fn replace_in_os_str(arg: &OsStr, pattern: &str, replacement: &OsStr) -> OsString {
+    let arg = os_str_as_bytes_lossy(arg);
+    let replacement = os_str_as_bytes_lossy(replacement);
+    let pattern = pattern.as_bytes();
+    if pattern.is_empty() {
+        // Like GNU xargs, an empty pattern only matches an argument that is
+        // itself empty; any other argument is left as it is.
+        let bytes = if arg.is_empty() { replacement } else { arg };
+        return os_string_from_input(bytes.into_owned());
+    }
+    let mut result = Vec::with_capacity(arg.len());
+    let mut rest = &arg[..];
+    while let Some(pos) = rest.windows(pattern.len()).position(|w| w == pattern) {
+        result.extend_from_slice(&rest[..pos]);
+        result.extend_from_slice(&replacement);
+        rest = &rest[pos + pattern.len()..];
+    }
+    result.extend_from_slice(rest);
+    os_string_from_input(result)
 }
 
 #[cfg(windows)]
@@ -393,7 +441,6 @@ impl CommandResult {
     }
 }
 
-#[allow(dead_code)] // `Killed` variant is never constructed on Windows
 #[derive(Debug)]
 enum CommandExecutionError {
     // exit code 255
@@ -481,12 +528,9 @@ impl CommandBuilderOptions {
                 .as_ref()
                 .zip(replacement)
                 .map(|(pattern, replacement)| {
-                    let replacement = replacement.to_string_lossy();
                     initial_args
                         .iter()
-                        .map(|arg| {
-                            OsString::from(arg.to_string_lossy().replace(pattern, &replacement))
-                        })
+                        .map(|arg| replace_in_os_str(arg, pattern, replacement))
                         .collect()
                 });
         let args = replaced_args.as_deref().unwrap_or(initial_args);
@@ -519,7 +563,7 @@ impl CommandBuilderOptions {
 #[derive(Default)]
 struct RunningCommands {
     state: Mutex<RunningState>,
-    ended: Condvar,
+    changed: Condvar,
 }
 
 #[derive(Default)]
@@ -530,11 +574,54 @@ struct RunningState {
     waiting: usize,
     /// Grows each time a command ends or gives up.
     ended: u64,
+    /// Slots taken under `-P`.
+    slots: usize,
+    /// How many slots there are, changed by `SIGUSR1` and `SIGUSR2`.
+    max_slots: usize,
+}
+
+/// A slot under `-P`, freed when dropped.
+struct Slot<'a>(&'a RunningCommands);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().slots -= 1;
+        self.0.changed.notify_all();
+    }
 }
 
 impl RunningCommands {
     fn lock(&self) -> MutexGuard<'_, RunningState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&'a self, state: MutexGuard<'a, RunningState>) -> MutexGuard<'a, RunningState> {
+        self.changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until fewer than `max_slots` commands run, then takes a slot.
+    fn acquire_slot(&self) -> Slot<'_> {
+        let mut state = self.lock();
+        while state.slots >= state.max_slots {
+            state = self.wait(state);
+        }
+        state.slots += 1;
+        Slot(self)
+    }
+
+    /// `SIGUSR1` allows one more command at once, `SIGUSR2` one less but never
+    /// less than one. Commands already running are left alone.
+    #[cfg(unix)]
+    fn handle_signal(&self, signal: i32) {
+        let mut state = self.lock();
+        state.max_slots = if signal == SIGUSR1 {
+            state.max_slots.saturating_add(1)
+        } else {
+            state.max_slots.saturating_sub(1).max(1)
+        };
+        self.changed.notify_all();
     }
 
     fn status(&self, command: &mut ExecCommand) -> io::Result<ExitStatus> {
@@ -569,10 +656,7 @@ impl RunningCommands {
                 {
                     state.waiting += 1;
                     while state.ended == ended {
-                        state = self
-                            .ended
-                            .wait(state)
-                            .unwrap_or_else(PoisonError::into_inner);
+                        state = self.wait(state);
                     }
                     state.waiting -= 1;
                 }
@@ -581,15 +665,15 @@ impl RunningCommands {
         };
         state.active -= 1;
         state.ended += 1;
-        self.ended.notify_all();
+        self.changed.notify_all();
         result
     }
 }
 
 struct CommandBuilder<'options> {
     options: &'options CommandBuilderOptions,
+    /// With `-I`, only there once the line that goes into it is known.
     command: Option<ExecCommand>,
-    replacement: Option<OsString>,
     limiters: LimiterCollection,
 }
 
@@ -602,7 +686,6 @@ impl CommandBuilder<'_> {
             } else {
                 Some(options.command_for(None)?)
             },
-            replacement: None,
             limiters: options.limiters.clone(),
         })
     }
@@ -619,7 +702,15 @@ impl CommandBuilder<'_> {
             arg.kind = ArgumentKind::Replacement;
         }
         let arg = self.limiters.try_arg(arg)?;
-        if let Some(command) = self.command.as_mut() {
+        if self.options.uses_replacement() {
+            let Ok(command) = self.options.command_for(Some(&arg.arg)) else {
+                return Err(ExhaustedCommandSpace {
+                    arg,
+                    out_of_chars: true,
+                });
+            };
+            self.command = Some(command);
+        } else if let Some(command) = self.command.as_mut() {
             #[cfg(unix)]
             command
                 .try_arg(&arg.arg)
@@ -629,8 +720,6 @@ impl CommandBuilder<'_> {
                 })?;
             #[cfg(not(unix))]
             command.arg(arg.arg);
-        } else {
-            self.replacement = Some(arg.arg);
         }
         Ok(())
     }
@@ -642,10 +731,7 @@ impl CommandBuilder<'_> {
     }
 
     fn execute(self, running: &RunningCommands) -> Result<CommandResult, XargsError> {
-        let mut command = match self.command {
-            Some(command) => command,
-            None => self.options.command_for(self.replacement.as_deref())?,
-        };
+        let mut command = self.command.ok_or(CommandExecutionError::Unknown)?;
         if self.options.close_stdin {
             command.stdin(Stdio::null());
         }
@@ -685,16 +771,24 @@ impl CommandBuilder<'_> {
                 }
                 Err(e) => Err(CommandExecutionError::CannotRun(e)),
             },
+            // Failures end up the way they would with a real `echo`.
             ExecAction::Echo => {
-                println!(
-                    "{}",
-                    command
-                        .get_args()
-                        .map(|arg| arg.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-                Ok(CommandResult::Success)
+                let mut line = command
+                    .get_args()
+                    .map(os_str_as_bytes_lossy)
+                    .collect::<Vec<_>>()
+                    .join(&b' ');
+                line.push(b'\n');
+                match io::stdout().write_all(&line) {
+                    Ok(()) => Ok(CommandResult::Success),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        Err(CommandExecutionError::Killed { signal: SIGPIPE })
+                    }
+                    Err(e) => {
+                        eprintln!("echo: write error: {}", strip_errno(&e));
+                        Ok(CommandResult::Failure)
+                    }
+                }
             }
         };
         result.map_err(XargsError::from)
@@ -776,8 +870,7 @@ fn is_unterminated_quote(e: &io::Error) -> bool {
 }
 
 struct WhitespaceDelimitedArgumentReader<R: Read> {
-    rd: NonFatalPipeReader<R>,
-    pending: Vec<u8>,
+    rd: BufReader<NonFatalPipeReader<R>>,
     // -I: each line is one argument, blanks inside it included.
     whole_lines: bool,
 }
@@ -788,8 +881,7 @@ where
 {
     fn new(rd: R) -> Self {
         Self {
-            rd: NonFatalPipeReader::new(rd),
-            pending: vec![],
+            rd: BufReader::with_capacity(INPUT_BUFFER_SIZE, NonFatalPipeReader::new(rd)),
             whole_lines: false,
         }
     }
@@ -808,7 +900,7 @@ where
 {
     #[cfg(unix)]
     fn buffered_bytes(&self) -> usize {
-        self.pending.len()
+        self.rd.buffer().len()
     }
 
     fn next(&mut self) -> io::Result<Option<Argument>> {
@@ -825,18 +917,17 @@ where
         // argument, while a run of blanks is just a delimiter.
         let mut in_argument = false;
 
-        let mut pending = vec![];
-        std::mem::swap(&mut pending, &mut self.pending);
-
         let mut escape: Option<Escape> = None;
-        let mut i = 0;
+        let mut buffer: &[u8] = &[];
+        let mut consumed = 0;
         loop {
-            if i == pending.len() {
-                pending.resize(INPUT_BUFFER_SIZE, 0);
-                // Already hit the end of our buffer, so read in some more data.
-                let bytes_read = self.rd.read(&mut pending[..])?;
+            if consumed == buffer.len() {
+                // Only reads once the data left by the previous call is used up.
+                self.rd.consume(consumed);
+                consumed = 0;
+                buffer = self.rd.fill_buf()?;
 
-                if bytes_read == 0 {
+                if buffer.is_empty() {
                     if let Some(Escape::Quote(q)) = &escape {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
@@ -848,15 +939,13 @@ where
                     if result.is_empty() {
                         return Ok(None);
                     }
-                    pending.clear();
                     break;
                 }
-
-                pending.resize(bytes_read, 0);
-                i = 0;
             }
 
-            match (&escape, pending[i]) {
+            let byte = buffer[consumed];
+            consumed += 1;
+            match (&escape, byte) {
                 (Some(Escape::Quote(quote)), c) if c == *quote => escape = None,
                 (Some(Escape::Quote(q)), b'\n') => {
                     return Err(io::Error::new(
@@ -891,16 +980,11 @@ where
                     result.push(c);
                 }
             }
-
-            i += 1;
         }
-
-        if i < pending.len() {
-            self.pending = pending.split_off(i + 1);
-        }
+        self.rd.consume(consumed);
 
         Ok(Some(Argument {
-            arg: String::from_utf8_lossy(&result[..]).into_owned().into(),
+            arg: os_string_from_input(result),
             kind: if terminated_by_newline {
                 ArgumentKind::HardTerminated
             } else {
@@ -910,6 +994,8 @@ where
     }
 }
 
+/// Reads items ended by the -0 or -d delimiter. Two delimiters in a row
+/// give an empty item, which is still an argument.
 struct ByteDelimitedArgumentReader<R: Read> {
     rd: BufReader<NonFatalPipeReader<R>>,
     delimiter: u8,
@@ -932,29 +1018,18 @@ where
     R: Read,
 {
     fn next(&mut self) -> io::Result<Option<Argument>> {
-        Ok(loop {
-            let mut buf = vec![];
-            let bytes_read = self.rd.read_until(self.delimiter, &mut buf)?;
-            if bytes_read > 0 {
-                let need_to_trim_delimiter = buf[buf.len() - 1] == self.delimiter;
-                let bytes = if need_to_trim_delimiter {
-                    if buf.len() == 1 {
-                        // This was *only* a delimiter, so we didn't actually
-                        // read anything interesting. Try again.
-                        continue;
-                    }
-
-                    &buf[..buf.len() - 1]
-                } else {
-                    &buf[..]
-                };
-                break Some(Argument {
-                    arg: String::from_utf8_lossy(bytes).into_owned().into(),
-                    kind: ArgumentKind::HardTerminated,
-                });
-            }
-            break None;
-        })
+        let mut buf = vec![];
+        let bytes_read = self.rd.read_until(self.delimiter, &mut buf)?;
+        if bytes_read == 0 {
+            return Ok(None);
+        }
+        if buf.last() == Some(&self.delimiter) {
+            buf.pop();
+        }
+        Ok(Some(Argument {
+            arg: os_string_from_input(buf),
+            kind: ArgumentKind::HardTerminated,
+        }))
     }
 }
 
@@ -1046,8 +1121,8 @@ struct InputProcessOptions {
     max_args: Option<usize>,
     max_lines: Option<usize>,
     no_run_if_empty: bool,
-    /// Maximum number of commands run at once; `0` means as many as possible.
-    max_procs: usize,
+    /// The `-P` value, if given; `0` means as many commands as possible.
+    max_procs: Option<usize>,
 }
 
 impl InputProcessOptions {
@@ -1056,7 +1131,7 @@ impl InputProcessOptions {
         max_args: Option<usize>,
         max_lines: Option<usize>,
         no_run_if_empty: bool,
-        max_procs: usize,
+        max_procs: Option<usize>,
     ) -> Self {
         Self {
             exit_if_pass_char_limit,
@@ -1167,9 +1242,8 @@ impl<'a> Iterator for CommandBatchIter<'a> {
                 let arg_fits = next_builder.add_arg(arg).is_ok();
                 // -x exits without running the pending command: with -L or -n
                 // once the command is too long, otherwise only if the argument alone does not fit.
-                // -L behaves like -x here: a line that does not fit is not split.
                 if out_of_chars
-                    && (self.options.exit_if_pass_char_limit || self.options.max_lines.is_some())
+                    && self.options.exit_if_pass_char_limit
                     && (!arg_fits
                         || self.options.max_args.is_some()
                         || self.options.max_lines.is_some())
@@ -1196,19 +1270,13 @@ impl<'a> Iterator for CommandBatchIter<'a> {
 /// Runs one command in parallel mode.
 ///
 /// Once any command fails in a way that aborts xargs (e.g. it exits with 255),
-/// `stop` is set and commands that have not started yet are skipped, so no new
-/// command is launched, as in GNU xargs.
+/// `stop` is set so that no new command is started, as in GNU xargs. A command
+/// that got here always runs: it comes before the ones that are left out.
 fn run_parallel_batch(
-    batch: Result<CommandBuilder<'_>, XargsError>,
+    builder: CommandBuilder<'_>,
     stop: &AtomicBool,
     running: &RunningCommands,
 ) -> Result<CommandResult, XargsError> {
-    // An input error ends the batch iterator, so it doesn't need to stop the
-    // commands that were read before it.
-    let builder = batch?;
-    if stop.load(Ordering::Relaxed) {
-        return Ok(CommandResult::Success);
-    }
     let result = builder.execute(running);
     if result.is_err() {
         stop.store(true, Ordering::Relaxed);
@@ -1232,41 +1300,15 @@ fn process_input(
 ) -> Result<CommandResult, XargsError> {
     let batches = CommandBatchIter::new(builder_options, args, options)?;
 
-    match options.max_procs {
-        1 => {
-            let running = RunningCommands::default();
-            let mut result = CommandResult::Success;
-            for batch in batches {
-                result.combine(batch?.execute(&running)?);
-            }
-            Ok(result)
-        }
-        0 => process_input_unbounded(batches),
-        capacity => process_input_pooled(batches, capacity),
+    if let Some(max_procs) = options.max_procs {
+        return process_input_parallel(batches, max_procs);
     }
-}
-
-/// `-P N`: run up to `capacity` commands at once on a dedicated thread pool.
-/// Each worker blocks while its child runs, and `par_bridge` only pulls the
-/// next command when a worker is free, so input is read lazily.
-fn process_input_pooled(
-    batches: CommandBatchIter<'_>,
-    capacity: usize,
-) -> Result<CommandResult, XargsError> {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(capacity)
-        .build()
-        .map_err(|e| format!("Failed to start {capacity} worker threads: {e}"))?;
-    let stop = AtomicBool::new(false);
     let running = RunningCommands::default();
-
-    pool.install(|| {
-        batches
-            .take_while(|_| !stop.load(Ordering::Relaxed))
-            .par_bridge()
-            .map(|batch| run_parallel_batch(batch, &stop, &running))
-            .reduce(|| Ok(CommandResult::Success), combine_results)
-    })
+    let mut result = CommandResult::Success;
+    for batch in batches {
+        result.combine(batch?.execute(&running)?);
+    }
+    Ok(result)
 }
 
 type Worker<'scope> = ScopedJoinHandle<'scope, Result<CommandResult, XargsError>>;
@@ -1295,27 +1337,63 @@ fn join_workers(
     }
 }
 
-/// `-P 0`: run as many commands at once as possible, one thread per command.
-/// When no more threads can be started, waits for a command to finish and
-/// tries again.
-fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResult, XargsError> {
+#[cfg(unix)]
+struct CloseOnDrop(signal_hook::iterator::Handle);
+
+#[cfg(unix)]
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// `-P`: runs up to `max_procs` commands at once, one thread per command. Input
+/// is only read once there is room for another command. When no more threads
+/// can be started, waits for a command to finish and tries again.
+fn process_input_parallel(
+    mut batches: CommandBatchIter<'_>,
+    max_procs: usize,
+) -> Result<CommandResult, XargsError> {
     let stop = AtomicBool::new(false);
     let running = RunningCommands::default();
+    running.lock().max_slots = match max_procs {
+        0 => usize::MAX,
+        limit => limit,
+    };
+    // From here on these signals no longer kill xargs. Several of the same kind
+    // sent at once may count as one.
+    #[cfg(unix)]
+    let mut signals = Signals::new([SIGUSR1, SIGUSR2])?;
+    #[cfg(unix)]
+    let signals_handle = signals.handle();
 
     std::thread::scope(|scope| {
+        // Ends the signal thread on every way out, a panic included, since the
+        // scope waits for it.
+        #[cfg(unix)]
+        let _close_signals = CloseOnDrop(signals_handle);
+        // Without a thread to spare the signals are merely ignored.
+        #[cfg(unix)]
+        let _ = std::thread::Builder::new().spawn_scoped(scope, || {
+            for signal in signals.forever() {
+                running.handle_signal(signal);
+            }
+        });
+
         let mut workers = VecDeque::new();
         let mut result = Ok(CommandResult::Success);
 
-        for batch in batches {
+        let end = loop {
+            let slot = running.acquire_slot();
             if stop.load(Ordering::Relaxed) {
-                break;
+                break Ok(CommandResult::Success);
             }
+            let Some(batch) = batches.next() else {
+                break Ok(CommandResult::Success);
+            };
             let builder = match batch {
                 Ok(builder) => builder,
-                Err(e) => {
-                    result = combine_results(result, Err(e));
-                    break;
-                }
+                Err(e) => break Err(e),
             };
             // A finished thread keeps its resources until it is joined.
             join_workers(&mut workers, &mut result, false);
@@ -1328,7 +1406,7 @@ fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResul
                 let spawned =
                     std::thread::Builder::new().spawn_scoped(scope, move || {
                         match next_job.recv() {
-                            Ok(builder) => run_parallel_batch(Ok(builder), stop, running),
+                            Ok((builder, _slot)) => run_parallel_batch(builder, stop, running),
                             Err(_) => Ok(CommandResult::Success),
                         }
                     });
@@ -1343,23 +1421,21 @@ fn process_input_unbounded(batches: CommandBatchIter<'_>) -> Result<CommandResul
             };
             match job {
                 Ok(job) => {
-                    // The worker only stops receiving once it has the command.
-                    let _ = job.send(builder);
+                    // A command may have failed while we waited for input or a
+                    // thread. The worker only stops receiving once it has the command.
+                    if !stop.load(Ordering::Relaxed) {
+                        let _ = job.send((builder, slot));
+                    }
                 }
-                Err(e) => {
-                    result = combine_results(
-                        result,
-                        Err(XargsError::from(format!("Failed to start a thread: {e}"))),
-                    );
-                    break;
-                }
+                Err(e) => break Err(format!("Failed to start a thread: {e}").into()),
             }
-        }
+        };
 
         while !workers.is_empty() {
             join_workers(&mut workers, &mut result, true);
         }
-        result
+        // The error of a command comes before one in the input.
+        combine_results(result, end)
     })
 }
 
@@ -1453,16 +1529,20 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
     }
     given.sort_by_key(|&(index, _, _)| index);
 
+    // The -n values, in the same order as the -n occurrences in `given`.
+    let mut max_args_values = matches
+        .get_many::<usize>(options::MAX_ARGS)
+        .into_iter()
+        .flatten();
+
     let mut winner: Option<BatchOption> = None;
     for (_, option, spelling) in given {
+        let is_single_arg = option == BatchOption::MaxArgs && max_args_values.next() == Some(&1);
         match winner {
             Some(previous) if previous != option => {
                 // -n1 after -I changes nothing, as -I already takes one
                 // argument at a time.
-                if previous == BatchOption::Replace
-                    && option == BatchOption::MaxArgs
-                    && options.max_args == Some(1)
-                {
+                if previous == BatchOption::Replace && is_single_arg {
                     continue;
                 }
                 let previous = previous.long_name();
@@ -1510,7 +1590,8 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
     Options {
         arg_file: options.arg_file,
         delimiter,
-        exit_if_pass_char_limit: options.exit_if_pass_char_limit,
+        // -L implies -x.
+        exit_if_pass_char_limit: options.exit_if_pass_char_limit || max_lines.is_some(),
         max_args,
         max_chars: options.max_chars,
         max_lines,
@@ -1657,12 +1738,13 @@ fn xargs_command() -> clap::Command {
                     "Set the max number of arguments read from stdin to be passed \
                     to each command invocation (mutually exclusive with -L and -I/-i)",
                 )
+                // Keep every occurrence: each one can override an earlier -I.
+                .action(ArgAction::Append)
                 .value_parser(validate_positive_usize),
         )
         .arg(
             Arg::new(options::MAX_LINES)
                 .short('L')
-                .long(options::MAX_LINES)
                 .allow_hyphen_values(true)
                 .help(
                     "Set the max number of lines from stdin to be passed to each \
@@ -1673,6 +1755,7 @@ fn xargs_command() -> clap::Command {
         .arg(
             Arg::new(options::MAX_LINES_L)
                 .short('l')
+                .long(options::MAX_LINES)
                 .num_args(0..=1)
                 // Like GNU getopt, only an attached value (`-l2`) is the
                 // option's: in `xargs -l echo`, echo is the command.
@@ -1693,9 +1776,10 @@ fn xargs_command() -> clap::Command {
                 .short('P')
                 .long(options::MAX_PROCS)
                 .allow_hyphen_values(true)
-                .help("Run up to this many commands in parallel (0: as many as possible)")
-                .value_parser(clap::value_parser!(usize))
-                .default_value("1"),
+                .help(
+                    "Run up to this many commands in parallel (default: 1, 0: as many as possible)",
+                )
+                .value_parser(clap::value_parser!(usize)),
         )
         .arg(
             Arg::new(options::NO_RUN_IF_EMPTY)
@@ -1790,10 +1874,12 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         Ok(m) => m,
         Err(e) => match e.kind() {
             ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
-                // The help/version text already has a newline, so use `print!` here, not `println!`
-                print!("{e}");
-
-                return Ok(CommandResult::Success);
+                // The help/version text already has a newline.
+                let mut stdout = io::stdout();
+                return write!(stdout, "{e}")
+                    .and_then(|()| stdout.flush())
+                    .map(|()| CommandResult::Success)
+                    .map_err(|e| format!("write error: {}", strip_errno(&e)).into());
             }
             _ => return Err(XargsError::from(e.to_string())),
         },
@@ -1805,7 +1891,10 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
             .map(std::borrow::ToOwned::to_owned),
         delimiter: matches.get_one::<u8>(options::DELIMITER).copied(),
         exit_if_pass_char_limit: matches.get_flag(options::EXIT),
-        max_args: matches.get_one::<usize>(options::MAX_ARGS).copied(),
+        max_args: matches
+            .get_many::<usize>(options::MAX_ARGS)
+            .and_then(|mut values| values.next_back())
+            .copied(),
         max_chars: matches.get_one::<usize>(options::MAX_CHARS).copied(),
         max_lines: last_given(&matches, &[options::MAX_LINES, options::MAX_LINES_L])
             .and_then(|option| matches.get_one::<usize>(option).copied()),
@@ -1872,9 +1961,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
         args = Box::new(EofArgumentReader::new(args, &eof_delimiter));
     }
 
-    let max_procs = *matches
-        .get_one::<usize>(options::MAX_PROCS)
-        .expect("-P has a default value");
+    let max_procs = matches.get_one::<usize>(options::MAX_PROCS).copied();
 
     let result = process_input(
         &builder_options,
@@ -1941,6 +2028,45 @@ mod tests {
         assert_eq!(
             format_command_line(&command),
             "echo plain 'a b' \"it's\" ''"
+        );
+    }
+
+    #[test]
+    fn replace_in_os_str_replaces_every_occurrence() {
+        assert_eq!(
+            replace_in_os_str(OsStr::new("{}a{}{}"), "{}", OsStr::new("xy")),
+            "xyaxyxy"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::new("abc"), "{}", OsStr::new("xy")),
+            "abc"
+        );
+    }
+
+    #[test]
+    fn replace_in_os_str_empty_pattern_only_matches_empty_arg() {
+        assert_eq!(
+            replace_in_os_str(OsStr::new(""), "", OsStr::new("xy")),
+            "xy"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::new("a-b"), "", OsStr::new("xy")),
+            "a-b"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_in_os_str_keeps_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let replacement = OsStr::from_bytes(b"\xff");
+        assert_eq!(
+            replace_in_os_str(OsStr::new("a{}b"), "{}", replacement).as_bytes(),
+            b"a\xffb"
+        );
+        assert_eq!(
+            replace_in_os_str(OsStr::from_bytes(b"\xfe{}"), "{}", OsStr::new("c")).as_bytes(),
+            b"\xfec"
         );
     }
 
@@ -2227,6 +2353,29 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_reader_handles_arguments_across_buffers() {
+        // 14 bytes per line, so that the buffer ends inside of quotes, escapes
+        // and plain arguments in turn.
+        let input = b"'a b' c\\ d  e\n".repeat(INPUT_BUFFER_SIZE);
+        let mut reader = WhitespaceDelimitedArgumentReader::new(&input[..]);
+        for line in 0..INPUT_BUFFER_SIZE {
+            for (expected, kind) in [
+                ("a b", ArgumentKind::SoftTerminated),
+                ("c d", ArgumentKind::SoftTerminated),
+                ("e", ArgumentKind::HardTerminated),
+            ] {
+                let arg = expected.into();
+                assert_eq!(
+                    reader.next().unwrap(),
+                    Some(Argument { arg, kind }),
+                    "line {line}"
+                );
+            }
+        }
+        assert_eq!(reader.next().unwrap(), None);
+    }
+
+    #[test]
     fn test_whitespace_delimited_reader() {
         let mut reader = WhitespaceDelimitedArgumentReader::new(ChunkReader::new(vec![
             Chunk::Data(b"abc "),
@@ -2379,6 +2528,21 @@ mod tests {
     }
 
     #[test]
+    fn test_byte_delimited_reader_empty_items() {
+        // The final delimiter only ends the last item; it adds no empty one.
+        let mut reader = ByteDelimitedArgumentReader::new(
+            ChunkReader::new(vec![Chunk::Data(b"!ab!!"), Chunk::Data(b"!c!")]),
+            b'!',
+        );
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ab"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("c"));
+        assert_eq!(reader.next().unwrap(), None);
+    }
+
+    #[test]
     fn test_byte_delimited_reader() {
         let mut reader = ByteDelimitedArgumentReader::new(
             ChunkReader::new(vec![
@@ -2393,7 +2557,9 @@ mod tests {
 
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("abc"));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("de"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ef"));
+        assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard(""));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("gh"));
         assert_eq!(reader.next().unwrap().unwrap(), make_arg_hard("ij"));
         assert_eq!(reader.next().unwrap(), None);

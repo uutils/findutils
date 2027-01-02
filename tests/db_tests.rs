@@ -171,13 +171,24 @@ fn test_locate_regex(#[case] input: &str) {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
         .args([
-            "abbbc",
+            r"\<abb[[:alpha:]]c$",
             "--regex",
             format!("--regextype={input}").as_str(),
             DB_FLAG,
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn test_locate_regex_dollar_in_the_middle() {
+    // With the default type it is an ordinary character there, and no name has one.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([".*$.*", "--regex", DB_FLAG])
+        .assert()
+        .failure()
+        .stdout("");
 }
 
 #[rstest]

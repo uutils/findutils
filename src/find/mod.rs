@@ -8,18 +8,21 @@ pub mod error;
 pub mod matchers;
 
 use error::ParseError;
-use matchers::{Follow, WalkEntry};
+use matchers::{entry::dir_id, Follow, WalkEntry, WalkError};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
 use std::fs::Metadata;
 use std::io::IsTerminal;
-use std::io::{self, stderr, stdout, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::io::{self, stderr, stdout, BufRead, BufReader, BufWriter, Write};
+use std::mem;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 use uucore::error::strip_errno;
-use walkdir::WalkDir;
+use uucore::fs::FileInformation;
+use walkdir::cursor::Cursor;
 
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
@@ -100,6 +103,9 @@ pub trait Dependencies {
     fn confirm(&self, prompt: &str) -> bool;
 }
 
+/// How much output to gather before writing it when stdout is not a terminal.
+const OUTPUT_BUFFER_SIZE: usize = 64 * 1024;
+
 /// Struct that holds the dependencies we use when run as the real executable.
 pub struct StandardDependencies {
     output: Rc<RefCell<dyn Write>>,
@@ -124,8 +130,18 @@ impl StandardDependencies {
         #[cfg(not(unix))]
         let tty = None;
 
+        // Line-buffered at a terminal, otherwise written in blocks.
+        let output: Rc<RefCell<dyn Write>> = if stdout().is_terminal() {
+            Rc::new(RefCell::new(stdout()))
+        } else {
+            Rc::new(RefCell::new(BufWriter::with_capacity(
+                OUTPUT_BUFFER_SIZE,
+                stdout(),
+            )))
+        };
+
         Self {
-            output: Rc::new(RefCell::new(stdout())),
+            output,
             now: SystemTime::now(),
             tty,
         }
@@ -198,24 +214,13 @@ struct Files0Paths {
 }
 
 impl Files0Paths {
-    /// Open the source named by `-files0-from`; `-` means standard input.
-    fn open(name: &str) -> Result<Self, Box<dyn Error>> {
-        let (reader, source): (Box<dyn BufRead>, _) = if name == "-" {
-            (
-                Box::new(BufReader::new(io::stdin())),
-                "(standard input)".to_string(),
-            )
-        } else {
-            let file = std::fs::File::open(name)
-                .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
-            (Box::new(BufReader::new(file)), name.to_string())
-        };
-        Ok(Self {
+    fn new(reader: Box<dyn BufRead>, source: String) -> Self {
+        Self {
             reader,
             source,
             position: 0,
             skipped_empty: false,
-        })
+        }
     }
 }
 
@@ -280,6 +285,22 @@ const DEBUG_FLAGS: &[(&str, &str)] = &[
     ("help", "Explain the various -D options"),
 ];
 
+/// Parse a pre-path `-H`/`-L`/`-P` flag cluster (such as `-H`, `-HL`, or
+/// `-HLP`), returning the symlink-following mode of the last flag.
+fn parse_follow_flags(arg: &str) -> Option<Follow> {
+    let flags = arg.strip_prefix('-')?;
+    let mut follow = None;
+    for flag in flags.bytes() {
+        follow = Some(match flag {
+            b'H' => Follow::Roots,
+            b'L' => Follow::Always,
+            b'P' => Follow::Never,
+            _ => return None,
+        });
+    }
+    follow
+}
+
 /// Function to generate a `ParsedInfo` from the strings supplied on the command-line.
 fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     let mut paths = vec![];
@@ -330,26 +351,25 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                     });
                 }
             }
-            "-H" => config.follow = Follow::Roots,
-            "-L" => config.follow = Follow::Always,
-            "-P" => config.follow = Follow::Never,
             "--" => {
                 // End of flags
                 i += 1;
                 break;
             }
-            _ => break,
+            arg => {
+                if let Some(follow) = parse_follow_flags(arg) {
+                    config.follow = follow;
+                } else {
+                    break;
+                }
+            }
         }
 
         i += 1;
     }
 
     let paths_start = i;
-    while i < args.len()
-        && (args[i] == "-" || !args[i].starts_with('-'))
-        && args[i] != "!"
-        && args[i] != "("
-    {
+    while i < args.len() && is_path_word(args[i]) && args[i] != "!" && args[i] != "(" {
         paths.push(args[i].to_string());
         i += 1;
     }
@@ -373,16 +393,38 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                 program_name()
             )));
         }
-        // Both would read stdin, so the starting points and the answers to
-        // the prompts would compete for the same bytes.  GNU find rejects
-        // the combination rather than producing arbitrary results.
-        if name == "-" && config.interactive_exec {
-            return Err(From::from(
-                "option -files0-from reading from standard input cannot be combined \
-                 with -ok, -okdir",
-            ));
-        }
-        files0_paths = Some(Files0Paths::open(name)?);
+        let (reader, source): (Box<dyn BufRead>, String) = if name == "-" {
+            // Both would read stdin, so the starting points and the answers to
+            // the prompts would compete for the same bytes.  GNU find rejects
+            // the combination rather than producing arbitrary results.
+            if config.interactive_exec {
+                return Err(From::from(
+                    "when -ok or -okdir is in use, the option -files0-from \
+                     cannot also read from standard input",
+                ));
+            }
+
+            (Box::new(io::stdin().lock()), "(standard input)".to_string())
+        } else {
+            let file = std::fs::File::open(name)
+                .map_err(|e| format!("cannot open '{name}' for reading: {}", strip_errno(&e)))?;
+
+            #[cfg(unix)]
+            if config.interactive_exec && is_file_stdin(&file)? {
+                return Err(format!(
+                    "when -ok or -okdir is in use, the option \
+                     -files0-from cannot also read from standard input, but the \
+                     file ('{name}') used for -files0-from appears to refer to the same \
+                     file as the standard input"
+                )
+                .into());
+            }
+
+            (Box::new(BufReader::new(file)), name.clone())
+        };
+
+        files0_paths = Some(Files0Paths::new(reader, source));
+
         paths.clear();
     }
     Ok(ParsedInfo {
@@ -405,6 +447,139 @@ fn device(_metadata: Option<&Metadata>) -> Option<u64> {
     None
 }
 
+#[cfg(unix)]
+fn is_file_stdin(file: &std::fs::File) -> std::io::Result<bool> {
+    let file_metadata = nix::sys::stat::fstat(file)?;
+    let stdin_metadata = nix::sys::stat::fstat(io::stdin())?;
+
+    Ok(file_metadata.st_dev == stdin_metadata.st_dev
+        && file_metadata.st_ino == stdin_metadata.st_ino)
+}
+
+fn is_on_other_device(entry: &WalkEntry, root_device: Option<u64>) -> bool {
+    root_device.is_some()
+        && device(entry.metadata().ok()).is_some_and(|dev| Some(dev) != root_device)
+}
+
+/// How many directories to keep open. Beyond that, the ones closest to the
+/// starting point are closed and their remaining entries accessed by path.
+fn max_open_dirs() -> usize {
+    #[cfg(unix)]
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    #[cfg(not(unix))]
+    let limit: Option<u64> = None;
+    // Leave the other half to the output files, -exec and so on.
+    limit.map_or(128, |limit| (limit / 2).clamp(4, 128) as usize)
+}
+
+/// The walk through a starting point.
+///
+/// `CursorBuilder::contents_first` returns a directory only after its contents, when
+/// reading it has already renewed its access time and -delete or -exec may have
+/// changed it further. So -depth is done here: a directory is held back, with
+/// the metadata it had before, until its contents are done.
+struct Walk<'a> {
+    entries: Cursor,
+    root: &'a Path,
+    config: &'a Config,
+    /// The device to stay on, for -xdev and -mount.
+    device: Option<u64>,
+    /// The directories that contain the starting point, for the loops of -L.
+    above_root: Vec<FileInformation>,
+    /// With -L -sorted, the dangling links, which walkdir gives before the
+    /// sorted entries of their directory.
+    dangling: BTreeMap<PathBuf, WalkEntry>,
+    /// The directories whose contents are not finished, outermost first.
+    held: Vec<WalkEntry>,
+    /// What comes after them, last first.
+    next: Vec<Result<WalkEntry, WalkError>>,
+}
+
+impl Walk<'_> {
+    /// The next entry, with directories before their contents.
+    fn read(&mut self) -> Option<Result<WalkEntry, WalkError>> {
+        loop {
+            if let Some(next) = self.next.pop() {
+                return Some(next);
+            }
+            let result = self.entries.next();
+            let result =
+                result.map(|entry| WalkEntry::from_walkdir(entry, self.root, self.config.follow));
+            let is_loop = matches!(&result, Some(Ok(entry)) if entry.is_loop(&self.above_root));
+            match &result {
+                // Not returned: the error for it comes next.
+                _ if is_loop => {}
+                Some(Ok(entry))
+                    if self.config.sorted_output
+                        && self.config.follow == Follow::Always
+                        && entry.depth() > 0
+                        && entry.file_type().is_symlink() =>
+                {
+                    let link = WalkEntry::new(entry.path(), entry.depth(), Follow::Never);
+                    self.dangling.insert(entry.path().into(), link);
+                    continue;
+                }
+                // walkdir would open it, which may fail, to find this out.
+                Some(Ok(entry))
+                    if entry.file_type().is_dir() && is_on_other_device(entry, self.device) =>
+                {
+                    self.entries.skip_current_dir();
+                }
+                _ => {}
+            }
+            if self.dangling.is_empty() && !is_loop {
+                return result;
+            }
+            let later_links = match &result {
+                Some(Ok(entry)) => self.dangling.split_off(entry.path()),
+                // Can come before the sorted entries too.
+                Some(Err(_)) => return result,
+                None => BTreeMap::new(),
+            };
+            let earlier_links = mem::replace(&mut self.dangling, later_links);
+            if !is_loop {
+                self.next.extend(result);
+            }
+            self.next.extend(earlier_links.into_values().rev().map(Ok));
+        }
+    }
+}
+
+impl Iterator for Walk<'_> {
+    type Item = Result<WalkEntry, WalkError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if !self.config.depth_first {
+            return self.read();
+        }
+        loop {
+            let Some(result) = self.read() else {
+                return self.held.pop().map(Ok);
+            };
+            let finished = self.held.last().is_some_and(|dir| match &result {
+                Ok(entry) => dir.depth() >= entry.depth(),
+                // An error from reading `dir` has its depth too, but comes before it.
+                Err(err) => {
+                    err.depth().is_some_and(|depth| dir.depth() >= depth)
+                        && err.path() != Some(dir.path())
+                }
+            });
+            if finished {
+                self.next.push(result);
+                return self.held.pop().map(Ok);
+            }
+            match result {
+                Ok(entry) if entry.file_type().is_dir() => {
+                    // Only fills the cache: an error is reported by what uses the metadata.
+                    let _ = entry.metadata();
+                    self.held.push(entry);
+                }
+                result => return Some(result),
+            }
+        }
+    }
+}
+
 fn process_dir(
     dir: &str,
     config: &Config,
@@ -412,41 +587,50 @@ fn process_dir(
     matcher: &dyn matchers::Matcher,
     quit: &mut bool,
 ) -> i32 {
-    // No depth can be both >= min_depth and <= max_depth when min_depth exceeds
-    // max_depth, so nothing matches — the same as GNU find. `WalkDir` would
-    // otherwise still yield the max-depth entries, so short-circuit here.
-    if config.min_depth > config.max_depth {
-        return 0;
-    }
-
-    let mut walkdir = WalkDir::new(dir)
-        .contents_first(config.depth_first)
+    // min_depth is applied in the loop below: Cursor does not apply it to
+    // broken symlinks, which it returns as errors.
+    let mut walkdir = Cursor::builder()
         .max_depth(config.max_depth)
-        .min_depth(config.min_depth)
         .same_file_system(config.same_file_system)
         .follow_links(config.follow == Follow::Always)
-        .follow_root_links(config.follow != Follow::Never);
+        .follow_root_links(config.follow != Follow::Never)
+        .max_open(max_open_dirs());
     if config.sorted_output {
-        walkdir = walkdir.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+        walkdir = walkdir.sort_by_file_name();
     }
 
     // Looked up here because -mindepth can hide the starting point's own entry.
-    let root_device = if config.skip_mount_points {
+    let root_device = if config.same_file_system {
         device(config.follow.root_metadata(dir).ok().as_ref())
     } else {
         None
     };
 
+    let mut above_root = vec![];
+    if config.follow == Follow::Always {
+        let root = Path::new(dir).canonicalize().unwrap_or_default();
+        above_root.extend(root.ancestors().skip(1).filter_map(dir_id));
+    }
+
     let mut ret = 0;
 
     // Slightly yucky loop handling here :-(. See docs for
-    // WalkDirIterator::skip_current_dir for explanation.
-    let mut it = walkdir.into_iter();
-    // As WalkDir seems not providing a function to check its stack,
+    // Cursor::skip_current_dir for explanation.
+    let mut it = Walk {
+        entries: walkdir.build(dir),
+        root: dir.as_ref(),
+        config,
+        device: root_device,
+        above_root,
+        dangling: BTreeMap::new(),
+        held: vec![],
+        next: vec![],
+    };
+    // As Cursor seems not providing a function to check its stack,
     // using current_dir is a workaround to check leaving directory.
     let mut current_dir: Option<PathBuf> = None;
     while let Some(result) = it.next() {
-        match WalkEntry::from_walkdir(result, config.follow) {
+        match result {
             // With -ignore_readdir_race, an entry that vanished after its
             // parent directory was read is not an error.  Starting points
             // (depth 0) are still reported, as GNU find does.
@@ -456,24 +640,31 @@ fn process_dir(
                     && err.depth().is_some_and(|depth| depth > 0) => {}
             Err(err) => {
                 ret = 1;
+                let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
                 let message = strip_errno(&io::Error::from(&err));
                 match err.path() {
-                    Some(path) => writeln!(
-                        &mut stderr(),
+                    Some(path) if err.is_cycle() => matcher_io.report(format_args!(
+                        "{}: File system loop detected; the following directory is part of the cycle: '{}'",
+                        program_name(),
+                        path.display()
+                    )),
+                    Some(path) => matcher_io.report(format_args!(
                         "{}: '{}': {message}",
                         program_name(),
                         path.display()
-                    ),
-                    None => writeln!(&mut stderr(), "{}: {message}", program_name()),
+                    )),
+                    None => matcher_io.report(format_args!("{}: {message}", program_name())),
                 }
-                .unwrap();
+                // Nobody reads the output anymore.
+                if matcher_io.should_quit() {
+                    *quit = true;
+                    break;
+                }
             }
-            // Nothing to prune here: same_file_system already keeps WalkDir from
-            // descending, so skip_current_dir would skip the rest of the parent.
-            Ok(entry)
-                if root_device.is_some()
-                    && device(entry.metadata().ok())
-                        .is_some_and(|dev| Some(dev) != root_device) => {}
+            Ok(entry) if entry.depth() < config.min_depth => {}
+            // Nothing to prune here: `Walk::read` already skipped the contents, so
+            // skip_current_dir would skip the rest of the parent.
+            Ok(entry) if config.skip_mount_points && is_on_other_device(&entry, root_device) => {}
             Ok(entry) => {
                 let mut matcher_io = matchers::MatcherIO::for_walk(deps, dir.as_ref(), config);
 
@@ -507,7 +698,7 @@ fn process_dir(
                 // have already been visited, and skipping now would skip the
                 // rest of its parent instead.
                 if matcher_io.should_skip_current_dir() && !config.depth_first {
-                    it.skip_current_dir();
+                    it.entries.skip_current_dir();
                 }
             }
         }
@@ -535,14 +726,17 @@ fn do_find(args: &[&str], deps: &dyn Dependencies) -> Result<i32, Box<dyn Error>
         for (name, help) in DEBUG_FLAGS {
             writeln!(output, "{name:<10} {help}")?;
         }
+        output.flush()?;
         return Ok(0);
     }
     if paths_and_matcher.config.help_requested {
         print_help(deps)?;
+        deps.get_output().borrow_mut().flush()?;
         return Ok(0);
     }
     if paths_and_matcher.config.version_requested {
         print_version(deps)?;
+        deps.get_output().borrow_mut().flush()?;
         return Ok(0);
     }
 
@@ -575,7 +769,13 @@ fn do_find(args: &[&str], deps: &dyn Dependencies) -> Result<i32, Box<dyn Error>
         ret = 1;
     }
 
-    Ok(ret)
+    let mut matcher_io =
+        matchers::MatcherIO::for_walk(deps, Path::new(""), &paths_and_matcher.config);
+    matcher_io.flush_output();
+    match matcher_io.exit_code() {
+        0 => Ok(ret),
+        code => Ok(code),
+    }
 }
 
 fn print_help(deps: &dyn Dependencies) -> Result<(), io::Error> {
@@ -687,6 +887,12 @@ fn print_version(deps: &dyn Dependencies) -> Result<(), io::Error> {
     )
 }
 
+/// Whether a command-line word is a file name rather than an option: any
+/// word not starting with `-`, or a lone `-`.
+pub(crate) fn is_path_word(arg: &str) -> bool {
+    arg == "-" || !arg.starts_with('-')
+}
+
 /// The name `find` was invoked as, for prefixing its messages: the base name
 /// of argv[0], without the `.exe` that Windows executables carry.
 pub fn program_name() -> &'static str {
@@ -713,6 +919,8 @@ pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
     match do_find(&args[1..], deps) {
         Ok(ret) => ret,
         Err(e) => {
+            // This error is the one to report, not a failure to write.
+            let _ = deps.get_output().borrow_mut().flush();
             // `do_find` was handed argv without the program name.
             let e = ParseError::shift(e, 1);
             // Only at a terminal or with `UUTILS_DIAG=always`, so captured
@@ -893,6 +1101,36 @@ mod tests {
             .expect("parsing should fail");
     }
 
+    #[rstest::rstest]
+    #[case(&["-HL"], Follow::Always, &["."])]
+    #[case(&["-LH"], Follow::Roots, &["."])]
+    #[case(&["-HLP"], Follow::Never, &["."])]
+    #[case(&["-PHL"], Follow::Always, &["."])]
+    #[case(&["-PLH"], Follow::Roots, &["."])]
+    #[case(&["-HH"], Follow::Roots, &["."])]
+    #[case(&["-HL", "-P"], Follow::Never, &["."])]
+    #[case(&["-P", "-HL"], Follow::Always, &["."])]
+    #[case(&["-O2", "-HL", "--", "dir"], Follow::Always, &["dir"])]
+    fn parse_combined_follow_flags(
+        #[case] args: &[&str],
+        #[case] expected_follow: Follow,
+        #[case] expected_paths: &[&str],
+    ) {
+        let parsed_info = super::parse_args(args).expect("parsing should succeed");
+        assert_eq!(parsed_info.config.follow, expected_follow);
+        assert_eq!(parsed_info.paths, expected_paths);
+    }
+
+    #[rstest::rstest]
+    #[case(&["-HLX"], "-HLX")]
+    #[case(&["--", "-HL"], "-HL")]
+    #[case(&[".", "-HL"], "-HL")]
+    #[case(&["-H", "-LX"], "-LX")]
+    fn parse_invalid_combined_follow_flags(#[case] args: &[&str], #[case] bad: &str) {
+        let err = super::parse_args(args).err().expect("parsing should fail");
+        assert_eq!(err.to_string(), format!("unknown predicate `{bad}'"));
+    }
+
     #[test]
     fn find_main_not_depth_first() {
         let deps = FakeDependencies::new();
@@ -970,8 +1208,9 @@ mod tests {
 
     #[test]
     fn find_mindepth_greater_than_maxdepth() {
-        // -mindepth greater than -maxdepth can never be satisfied, so find
-        // outputs nothing, matching GNU find (issue #778).
+        // -mindepth greater than -maxdepth can never be satisfied, so for
+        // accessible starting points find outputs nothing and succeeds,
+        // matching GNU find.
         let deps = FakeDependencies::new();
 
         let rc = find_main(
@@ -1277,6 +1516,76 @@ mod tests {
 
                 assert_eq!(rc, 0);
             }
+        }
+    }
+
+    #[test]
+    fn daystart_counts_minutes_from_the_end_of_today() {
+        // Use a fixed clock, so that the test can't run across midnight.
+        let evening = jiff::civil::date(2025, 1, 15)
+            .at(18, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .unwrap();
+        let now = SystemTime::try_from(evening.timestamp()).unwrap();
+        let dir = Builder::new().prefix("daystart").tempdir().unwrap();
+        for (name, hours) in [("today", 17), ("yesterday", 19)] {
+            let file = fs::File::create(dir.path().join(name)).unwrap();
+            let time = now - Duration::from_secs(hours * 3600);
+            file.set_times(fs::FileTimes::new().set_accessed(time).set_modified(time))
+                .unwrap();
+        }
+
+        let root = dir.path().to_str().unwrap();
+        for option in ["-amin", "-mmin"] {
+            for (args, expected) in [
+                (vec![option, "-1440"], "today\nyesterday\n"),
+                (vec!["-daystart", option, "-1440"], "today\n"),
+                (vec!["-daystart", option, "+1440"], "yesterday\n"),
+            ] {
+                let mut deps = FakeDependencies::new();
+                deps.set_time(now);
+                let mut all = vec!["find", root, "-sorted", "-type", "f"];
+                all.extend(&args);
+                all.extend(["-printf", "%f\n"]);
+
+                assert_eq!(find_main(&all, &deps), 0);
+                assert_eq!(deps.get_output_as_string(), expected, "{args:?}");
+            }
+        }
+    }
+
+    // The ctime can't be set, so this moves the clock around it.
+    #[test]
+    fn daystart_counts_cmin_from_the_end_of_today() {
+        let dir = Builder::new().prefix("daystart").tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("file")).unwrap();
+        // Not available on all platforms, see find_ctime().
+        let Ok(ctime) = file.metadata().unwrap().changed() else {
+            return;
+        };
+        let midnight = jiff::Timestamp::try_from(ctime)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .tomorrow()
+            .unwrap()
+            .start_of_day()
+            .unwrap();
+        let midnight = SystemTime::try_from(midnight.timestamp()).unwrap();
+
+        let root = dir.path().to_str().unwrap();
+        for (now, args, expected) in [
+            (ctime, vec!["-daystart", "-cmin", "-1440"], "file\n"),
+            (midnight, vec!["-cmin", "-1440"], "file\n"),
+            (midnight, vec!["-daystart", "-cmin", "-1440"], ""),
+        ] {
+            let mut deps = FakeDependencies::new();
+            deps.set_time(now);
+            let mut all = vec!["find", root, "-type", "f"];
+            all.extend(&args);
+            all.extend(["-printf", "%f\n"]);
+
+            assert_eq!(find_main(&all, &deps), 0);
+            assert_eq!(deps.get_output_as_string(), expected, "{args:?}");
         }
     }
 
@@ -1858,6 +2167,64 @@ mod tests {
         );
 
         assert_eq!(rc, 0);
+    }
+
+    #[test]
+    fn daystart_selects_calendar_days() {
+        // A fixed clock avoids depending on the date or crossing midnight.
+        let now: SystemTime = jiff::civil::date(2025, 1, 15)
+            .at(18, 0, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .expect("fixed local date is valid")
+            .timestamp()
+            .try_into()
+            .expect("fixed timestamp fits in SystemTime");
+        let dir = tempfile::tempdir().expect("create fixture directory");
+        let root = dir.path().to_str().expect("fixture path is UTF-8");
+        // Yesterday at 22:00 is less than 24 hours old, so -daystart
+        // must change which day it matches.
+        for (name, hours) in [
+            ("today", 6),
+            ("yesterday", 30),
+            ("yesterday_late", 20),
+            ("two_days_ago", 54),
+        ] {
+            let path = dir.path().join(name);
+            fs::File::create(&path).expect("create fixture file");
+            let stamp =
+                filetime::FileTime::from_system_time(now - Duration::from_secs(hours * 3600));
+            filetime::set_file_times(&path, stamp, stamp).expect("set fixture timestamps");
+        }
+
+        for predicate in ["-mtime", "-atime"] {
+            for (expression, expected) in [
+                (vec!["-daystart", predicate, "0"], "today\n"),
+                (
+                    vec!["-daystart", predicate, "1"],
+                    "yesterday\nyesterday_late\n",
+                ),
+                (vec!["-daystart", predicate, "2"], "two_days_ago\n"),
+                (
+                    vec!["-daystart", predicate, "+0"],
+                    "two_days_ago\nyesterday\nyesterday_late\n",
+                ),
+                (vec!["-daystart", predicate, "-1"], "today\n"),
+                (vec![predicate, "1", "-daystart"], "yesterday\n"),
+                (vec![predicate, "1"], "yesterday\n"),
+                (
+                    vec!["-daystart", "(", predicate, "1", ")"],
+                    "yesterday\nyesterday_late\n",
+                ),
+            ] {
+                let mut deps = FakeDependencies::new();
+                deps.set_time(now);
+                let mut args = vec!["find", root, "-sorted", "-type", "f"];
+                args.extend_from_slice(&expression);
+                args.extend_from_slice(&["-printf", "%f\n"]);
+                assert_eq!(find_main(&args, &deps), 0, "{expression:?}");
+                assert_eq!(deps.get_output_as_string(), expected, "{expression:?}");
+            }
+        }
     }
 
     #[test]

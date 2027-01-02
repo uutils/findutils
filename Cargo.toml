@@ -1,6 +1,6 @@
 [package]
 name = "findutils"
-version = "0.11.0"
+version = "0.12.0"
 repository = "https://github.com/uutils/findutils"
 edition = "2021"
 rust-version = "1.89.0"
@@ -20,16 +20,19 @@ pkg-fmt = "zip"
 argmax = "0.4.0"
 jiff = "1.0"
 clap = { version = "4.6", features = ["env"] }
-rayon = "1"
 faccess = "0.2.4"
 nix = { version = "0.32", features = ["fs", "user"] }
 onig = { version = "6.5", default-features = false }
 parse_datetime = "0.18.0"
 regex = "1.12"
-uucore = { version = "0.13.0", features = ["diagnostics", "entries", "fs", "fsext", "mode", "quoting-style"] }
-walkdir = "2.5"
+uucore = { version = "0.13.0", features = ["diagnostics", "entries", "fs", "fsext", "i18n-common", "mode", "quoting-style"] }
+walkdir = "3.1"
 itertools = "0.16.0"
 thiserror = "2.0.12"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["fs", "process"] }
+signal-hook = "0.4"
 
 # uucore depends on rustix without its `std` feature, which leaves
 # `uucore::fs` unable to build for WASI. Turn it on through feature
@@ -44,7 +47,7 @@ ctor = "1.0"
 # TODO(MSRV>=1.99): the dependency should no longer be necessary as its functionality is
 # available in the std
 filetime = "=0.2.29"
-nix = { version = "0.32", features = ["fs"] }
+nix = { version = "0.32", features = ["fs", "signal"] }
 rstest = "0.29.0"
 tempfile = "3"
 uutests = "0.13.0"

@@ -60,6 +60,20 @@ jobs:
         run: |
           cargo test
 
+  fuzz:
+    name: cargo fmt and clippy (fuzz)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+      # Only built, so that they do not rot: running them needs nightly and
+      # stops at the first known difference.
+      - run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+
   fakeroot:
     # Tests that need files with an unmapped owner skip themselves unless
     # they run as root, which CI does not; fakeroot lets them run.
@@ -107,6 +121,18 @@ jobs:
           components: clippy
       - run: |
           cargo clippy --all-targets -- -D warnings
+
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check all
+          arguments: --all-features
 
   wasm:
     name: cargo build (wasm32-wasip1)

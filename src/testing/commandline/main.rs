@@ -131,9 +131,10 @@ fn main() {
         Some(ExitWith::Failure) => std::process::exit(2),
         Some(ExitWith::UrgentFailure) => std::process::exit(255),
         #[cfg(unix)]
-        // SAFETY: raise() has no memory-safety preconditions; SIGINT is a valid signal.
+        // SAFETY: raise() has no memory-safety preconditions; SIGKILL is a valid signal.
+        // Unlike SIGINT, it cannot be inherited as ignored (e.g. from a shell's `&`).
         Some(ExitWith::Signal) => unsafe {
-            uucore::libc::raise(uucore::libc::SIGINT);
+            uucore::libc::raise(uucore::libc::SIGKILL);
         },
     }
 }
