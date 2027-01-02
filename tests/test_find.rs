@@ -876,6 +876,36 @@ fn execdir_batches_starting_point_separately_from_children() {
     }
 }
 
+// A starting point's -execdir batch may not overtake an earlier -exec batch.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::exec_first(
+    &["-maxdepth", "0", "-exec", "echo", "exec", "{}", "+", "-execdir", "echo", "execdir", "{}", "+"],
+    "exec test_data/simple\nexecdir ./simple\n"
+)]
+#[case::execdir_first(
+    &["-maxdepth", "0", "-execdir", "echo", "execdir", "{}", "+", "-exec", "echo", "exec", "{}", "+"],
+    "execdir ./simple\nexec test_data/simple\n"
+)]
+#[case::starting_point_visited_last(
+    &["-depth", "-exec", "echo", "exec", "{}", "+", "-execdir", "echo", "execdir", "{}", "+"],
+    "execdir ./abbbc\nexecdir ./ABBBC\nexecdir ./subdir\n\
+     exec test_data/simple/abbbc test_data/simple/subdir/ABBBC test_data/simple/subdir test_data/simple\n\
+     execdir ./simple\n"
+)]
+#[case::quit_below_starting_point(
+    &["-name", "ABBBC", "-exec", "echo", "exec", "{}", "+", "-execdir", "echo", "execdir", "{}", "+", "-quit"],
+    "exec test_data/simple/subdir/ABBBC\nexecdir ./ABBBC\n"
+)]
+fn execdir_and_exec_batches_run_in_order(#[case] args: &[&str], #[case] expected: &str) {
+    ucmd()
+        .args(&["test_data/simple", "-sorted"])
+        .args(args)
+        .succeeds()
+        .no_stderr()
+        .stdout_is(expected);
+}
+
 #[test]
 #[cfg(unix)]
 fn execdir_root_failure_survives_quit() {
