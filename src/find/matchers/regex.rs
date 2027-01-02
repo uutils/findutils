@@ -15,7 +15,7 @@ use super::{Matcher, MatcherIO, WalkEntry};
 
 /// Lowercase the ranges of a bracket expression whose ends are both letters, as GNU find does
 /// when ignoring case. Otherwise `[A-z]` would match the characters between `Z` and `a` too.
-pub(super) fn fold_ranges(bracket: &str) -> String {
+fn fold_ranges(bracket: &str) -> String {
     static RANGE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("(?s).-.").unwrap());
     RANGE
         .replace_all(bracket, |c: &regex::Captures| {

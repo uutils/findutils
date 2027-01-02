@@ -8,8 +8,6 @@ use std::sync::LazyLock;
 
 use onig::{Regex, RegexOptions, Syntax, SyntaxBehavior};
 
-use super::regex::fold_ranges;
-
 /// Compile a glob's BRE with backslash escapes enabled inside bracket expressions.
 fn parse_bre(expr: &str, options: RegexOptions) -> Result<Regex, onig::Error> {
     static SYNTAX: LazyLock<Syntax> = LazyLock::new(|| {
@@ -32,7 +30,19 @@ fn regex_push_literal(regex: &mut String, ch: char) {
     regex.push(ch);
 }
 
+/// Lowercase a character, unless that takes more than one character.
+fn to_lower(ch: char) -> char {
+    let mut lower = ch.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(lower), None) => lower,
+        _ => ch,
+    }
+}
+
 /// Extracts a bracket expression from a glob.
+///
+/// If `caseless`, its characters are lowercased, because GNU find lowercases the ends of a range
+/// when ignoring case. Otherwise `[A-z]` would match the characters between `Z` and `a` too.
 fn extract_bracket_expr(mut pattern: &str, caseless: bool) -> Option<(String, &str)> {
     // https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_13_01
     //
@@ -47,6 +57,7 @@ fn extract_bracket_expr(mut pattern: &str, caseless: bool) -> Option<(String, &s
     // attempt to parse that segment as a regex.  If that fails, we treat the '['
     // literally.
 
+    let fold = |ch| if caseless { to_lower(ch) } else { ch };
     let mut expr = "[".to_string();
 
     // https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html#tag_09_03_05
@@ -79,7 +90,7 @@ fn extract_bracket_expr(mut pattern: &str, caseless: bool) -> Option<(String, &s
                 if matches!(literal, '[' | ']' | '-' | '^' | '\\') {
                     expr.push('\\');
                 }
-                expr.push(literal);
+                expr.push(fold(literal));
             }
             '[' if chars.as_str().starts_with(['.', '=', ':']) => {
                 // https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html#tag_09_03_05
@@ -120,12 +131,8 @@ fn extract_bracket_expr(mut pattern: &str, caseless: bool) -> Option<(String, &s
                 expr.push(']');
                 break;
             }
-            ch => expr.push(ch),
+            ch => expr.push(fold(ch)),
         }
-    }
-
-    if caseless {
-        expr = fold_ranges(&expr);
     }
 
     if parse_bre(&expr, RegexOptions::REGEX_OPTION_NONE).is_ok() {
@@ -309,14 +316,17 @@ mod tests {
 
     #[rstest]
     #[case("[A-z]", "aZ")]
-    #[case("[!A-z]", "5_")]
+    #[case("[!A-z]", "5_èé")]
     #[case("[a-Z]", "aZ")]
     #[case("[Z-a5]", "5")]
     #[case(r"[\A-\z]", "aZ")]
     #[case("[[:digit:]A-z]", "5aZ")]
+    #[case("[A-_]", "")]
+    #[case("[+-Z]", "5_aZ")]
+    #[case("[É-é]", "é")]
     fn caseless_ranges(#[case] glob: &str, #[case] expected: &str) {
         let pattern = Pattern::new(glob, true);
-        let matches: String = "5_aZ"
+        let matches: String = "5_aZèé"
             .chars()
             .filter(|c| pattern.matches(&c.to_string()))
             .collect();
