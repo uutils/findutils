@@ -708,3 +708,27 @@ fn test_locate_limit_statistics_reports_every_database() {
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
+
+#[test]
+fn test_locate_abbreviated_long_options() {
+    // Unambiguous prefixes of long options are accepted.
+    let assert = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--coun", "abbbc", DB_FLAG])
+        .assert()
+        .success();
+    assert_eq!(String::from_utf8_lossy(&assert.get_output().stdout), "2\n");
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--base", "abbbc", DB_FLAG])
+        .assert()
+        .success();
+
+    // Ambiguous prefixes (--max-database-age vs --mmap) are still rejected.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--m", "abbbc", DB_FLAG])
+        .assert()
+        .failure();
+}

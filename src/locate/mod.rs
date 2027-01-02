@@ -315,6 +315,7 @@ fn uu_app() -> Command {
     Command::new("locate")
         .version(crate_version!())
         .args_override_self(true)
+        .infer_long_args(true)
         .arg(
             Arg::new("all")
                 .short('A')
