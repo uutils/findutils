@@ -1590,7 +1590,8 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
     Options {
         arg_file: options.arg_file,
         delimiter,
-        exit_if_pass_char_limit: options.exit_if_pass_char_limit,
+        // -L implies -x.
+        exit_if_pass_char_limit: options.exit_if_pass_char_limit || max_lines.is_some(),
         max_args,
         max_chars: options.max_chars,
         max_lines,

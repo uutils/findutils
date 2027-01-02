@@ -1102,6 +1102,14 @@ fn xargs_unterminated_quote() {
         .stderr_contains("unmatched single quote")
         .stdout_is("m1 m2\n");
 
+    // -L implies -x, so an incomplete -L batch is dropped on a bad quote.
+    ucmd()
+        .args(&["-L2", "echo"])
+        .pipe_in("a\nb \"c\n")
+        .fails_with_code(1)
+        .stderr_contains("unmatched double quote")
+        .no_stdout();
+
     // No argument was read before the quote, so there is nothing to run.
     ucmd()
         .arg("echo")
@@ -1694,4 +1702,37 @@ fn xargs_without_max_procs_is_killed_by_sigusr() {
         });
         assert_eq!(status.signal(), Some(signal as i32));
     }
+}
+
+#[test]
+fn xargs_max_lines_does_not_split_line_over_size_limit() {
+    // With -L, a line that does not fit in -s is an error, not split into
+    // several commands (issue 1136).
+    for args in [
+        vec!["-L1", "-s11"],
+        vec!["-l", "-s11"],
+        vec!["--max-lines=1", "-s11"],
+    ] {
+        ucmd()
+            .args(&args)
+            .pipe_in("abc def\n")
+            .fails_with_code(1)
+            .stderr_contains("Argument too large")
+            .no_stdout();
+    }
+
+    // Lines that did fit and were already complete still run first.
+    ucmd()
+        .args(&["-L1", "-s11"])
+        .pipe_in("abc\ndef ghi\n")
+        .fails_with_code(1)
+        .stderr_contains("Argument too large")
+        .stdout_is("abc\n");
+
+    // A later -n overrides -L, so the line may be split again.
+    ucmd()
+        .args(&["-L1", "-s11", "-n5"])
+        .pipe_in("abc def\n")
+        .succeeds()
+        .stdout_is("abc\ndef\n");
 }
