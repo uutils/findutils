@@ -411,6 +411,17 @@ fn test_updatedb() {
 }
 
 #[test]
+fn test_updatedb_accepts_root_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/"])
+        .arg(format!("--output={}", tmp.path().join("db").display()))
+        .assert()
+        .success();
+}
+
+#[test]
 fn test_updatedb_rejects_trailing_slash_in_prunepaths() {
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("db");
