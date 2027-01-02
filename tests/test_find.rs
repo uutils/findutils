@@ -4683,6 +4683,27 @@ fn path_pattern_ending_with_separator_warns() {
         .stderr_contains("-ipath a/ will not match anything because it ends with /.");
 }
 
+/// The parser's warnings start with the name `find` was run as.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::global_option(&["-warn", "-type", "d", "-maxdepth", "0"], "you have specified the global option -maxdepth")]
+#[case::dash_operator(&["-(", "-type", "d", "-)"], "operator '-('")]
+#[case::slash_in_name(&["-warn", "-name", "up/down"], "'-name' matches against basenames only")]
+#[case::trailing_slash(&["-path", "up/"], "-path up/ will not match anything")]
+fn parser_warnings_use_invoked_name(#[case] expression: &[&str], #[case] warning: &str) {
+    let temp_dir = Builder::new().prefix("renamed_find").tempdir().unwrap();
+    let renamed = temp_dir.path().join("seek");
+    symlink(env!("CARGO_BIN_EXE_find"), &renamed).unwrap();
+
+    TestScenario::new("find")
+        .cmd(&renamed)
+        .current_dir(temp_dir.path())
+        .args(expression)
+        .succeeds()
+        .stderr_contains(format!("seek: warning: {warning}"))
+        .stderr_does_not_contain("find: ");
+}
+
 #[test]
 fn name_pattern_without_separator_does_not_warn() {
     ucmd()
