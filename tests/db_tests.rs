@@ -725,6 +725,14 @@ fn test_locate_abbreviated_long_options() {
         .assert()
         .success();
 
+    // A directory component matches a full path but cannot match a basename.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--base", "links/abbbc", DB_FLAG])
+        .assert()
+        .failure()
+        .stdout("");
+
     // Ambiguous prefixes (--max-database-age vs --mmap) are still rejected.
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
