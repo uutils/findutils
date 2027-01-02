@@ -1,0 +1,13 @@
+.SH "EXIT STATUS"
+0 on success, nonzero on failure.
+A directory walk can report errors and still produce a partial database
+with a successful exit status.
+.SH EXAMPLES
+Index a project's source and test trees, then look for a file:
+.PP
+.nf
+updatedb \-\-localpaths='src tests' \-\-output=./files.db
+locate \-d ./files.db main.rs
+.fi
+.SH "SEE ALSO"
+find(1), locate(1)

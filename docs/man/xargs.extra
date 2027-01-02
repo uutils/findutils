@@ -1,0 +1,18 @@
+.SH "EXIT STATUS"
+0 if all invocations succeed, 1 for a processing error, 123 if a command
+fails with a status other than 255, 124 for status 255, 125 for a signal,
+126 if a command cannot be run, or 127 if it cannot be found.
+.SH EXAMPLES
+Print two items per invocation:
+.PP
+.nf
+printf 'one two three\en' | xargs \-n 2
+.fi
+.PP
+Count lines in text files, including those with spaces in their names:
+.PP
+.nf
+find docs \-type f \-name '*.txt' \-print0 | xargs \-0 \-r wc \-l
+.fi
+.SH "SEE ALSO"
+find(1), locate(1)

@@ -1690,12 +1690,18 @@ fn attach_short_equals(command: &clap::Command, args: &[&str]) -> Vec<String> {
     out
 }
 
-fn xargs_command() -> clap::Command {
+/// Build the xargs command for argument parsing and manual page generation.
+pub fn xargs_command() -> clap::Command {
     clap::Command::new("xargs")
         .version(crate_version!())
         .args_override_self(true)
         .infer_long_args(true)
         .about("Run commands using arguments derived from standard input")
+        .long_about(
+            "Append input items to the command arguments. By default blanks and newlines \
+             separate items, and quotes and backslashes protect literal characters. \
+             Without a command, print each batch of arguments separated by spaces.",
+        )
         .arg(
             Arg::new(options::COMMAND)
                 .help("The command to run")

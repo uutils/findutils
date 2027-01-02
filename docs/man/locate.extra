@@ -1,0 +1,16 @@
+.SH "EXIT STATUS"
+0 for a match or a successful statistics request, 1 for no matches or an error.
+.SH EXAMPLES
+Search a local database for existing paths ending in .rs:
+.PP
+.nf
+locate \-d ./files.db \-e \-r '[.]rs$'
+.fi
+.PP
+Count paths whose file name contains both words, ignoring case:
+.PP
+.nf
+locate \-d ./files.db \-b \-i \-A \-c test data
+.fi
+.SH "SEE ALSO"
+find(1), updatedb(1), xargs(1)

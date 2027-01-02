@@ -327,11 +327,13 @@ fn test_locate_warning_database_too_old() {
 
 #[test]
 fn test_locate_print_help() {
-    Command::cargo_bin("locate")
+    let assert = Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
         .arg("--help")
         .assert()
         .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(stdout.contains("Search names recorded by updatedb"));
 }
 
 #[test]

@@ -41,6 +41,7 @@ signal-hook = "0.4"
 rustix = { version = "1.1.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+clap_mangen = { version = "0.3", features = ["env"] }
 criterion = { version = "6.1.0", package = "codspeed-criterion-compat" }
 assert_cmd = "2"
 ctor = "1.0"
@@ -51,6 +52,10 @@ nix = { version = "0.32", features = ["fs", "signal"] }
 rstest = "0.29.0"
 tempfile = "3"
 uutests = "0.13.0"
+
+[[example]]
+name = "manpages"
+test = true
 
 [[bench]]
 name = "find_bench"
