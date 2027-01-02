@@ -4,13 +4,37 @@
 // file that was distributed with this source code.
 use super::{Matcher, MatcherIO, WalkEntry};
 #[cfg(unix)]
-use uucore::error::UResult;
+use uucore::{error::UResult, fsext::MountInfo};
 
 /// The latest mapping from dev_id to fs_type, used for saving mount info reads
 #[cfg(unix)]
 pub struct Cache {
     dev_id: String,
     fs_type: String,
+}
+
+/// The list of mounted file systems could not be read, e.g. in a chroot without
+/// `/proc`. No file system type can be told then, so find gives up.
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct MountListError;
+
+#[cfg(unix)]
+impl std::fmt::Display for MountListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cannot read mounted file system list")
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for MountListError {}
+
+#[cfg(unix)]
+impl uucore::error::UError for MountListError {}
+
+#[cfg(unix)]
+fn read_mount_list() -> Result<Vec<MountInfo>, MountListError> {
+    uucore::fsext::read_fs_list().map_err(|_| MountListError)
 }
 
 /// Get the filesystem type of a file.
@@ -39,7 +63,7 @@ pub fn get_file_system_type(path: &Path, cache: &RefCell<Option<Cache>>) -> URes
         Err(err) => Err(err)?,
     };
 
-    fs_type_for_dev(metadata.dev().to_string(), cache)
+    Ok(fs_type_for_dev(metadata.dev().to_string(), cache)?)
 }
 
 /// Resolve a device id to its filesystem type, consulting (and updating) `cache`.
@@ -49,14 +73,17 @@ pub fn get_file_system_type(path: &Path, cache: &RefCell<Option<Cache>>) -> URes
 ///
 /// This is only supported on Unix.
 #[cfg(unix)]
-pub fn fs_type_for_dev(dev_id: String, cache: &RefCell<Option<Cache>>) -> UResult<String> {
+pub fn fs_type_for_dev(
+    dev_id: String,
+    cache: &RefCell<Option<Cache>>,
+) -> Result<String, MountListError> {
     if let Some(cache) = cache.borrow().as_ref() {
         if cache.dev_id == dev_id {
             return Ok(cache.fs_type.clone());
         }
     }
 
-    let fs_list = uucore::fsext::read_fs_list()?;
+    let fs_list = read_mount_list()?;
     let result = fs_list
         .into_iter()
         .rfind(|fs| fs.dev_id == dev_id)
@@ -83,17 +110,21 @@ pub struct FileSystemMatcher {
 }
 
 impl FileSystemMatcher {
+    /// # Errors
+    /// Like GNU find, fails right away when the mounted file systems cannot be
+    /// listed, even if no file ever reaches this test.
     #[cfg(unix)]
-    pub fn new(fs_text: String) -> Self {
-        Self {
+    pub fn new(fs_text: String) -> Result<Self, MountListError> {
+        read_mount_list()?;
+        Ok(Self {
             fs_text,
             cache: RefCell::new(None),
-        }
+        })
     }
 
     #[cfg(not(unix))]
-    pub fn new(_fs_text: String) -> Self {
-        Self {}
+    pub fn new(_fs_text: String) -> Result<Self, std::convert::Infallible> {
+        Ok(Self {})
     }
 }
 
@@ -115,15 +146,12 @@ impl Matcher for FileSystemMatcher {
         };
         let dev_id = metadata.dev().to_string();
 
-        if let Ok(result) = fs_type_for_dev(dev_id, &self.cache) {
-            result == self.fs_text
-        } else {
-            matcher_io.report(format_args!(
-                "Error getting filesystem type for {}",
-                file_info.path().to_string_lossy()
-            ));
-
-            false
+        match fs_type_for_dev(dev_id, &self.cache) {
+            Ok(result) => result == self.fs_text,
+            Err(error) => {
+                matcher_io.report_fatal(error);
+                false
+            }
         }
     }
 
@@ -182,7 +210,7 @@ mod tests {
         );
 
         // should match fs type
-        let matcher = super::FileSystemMatcher::new(target_fs_type.clone());
+        let matcher = super::FileSystemMatcher::new(target_fs_type.clone()).unwrap();
         assert!(
             matcher.matches(&file_info, &mut matcher_io),
             "{} should match {}",
@@ -191,7 +219,7 @@ mod tests {
         );
 
         // should not match fs type
-        let matcher = super::FileSystemMatcher::new(format!("{target_fs_type}foo"));
+        let matcher = super::FileSystemMatcher::new(format!("{target_fs_type}foo")).unwrap();
         assert!(
             !matcher.matches(&file_info, &mut matcher_io),
             "{} should not match {}",

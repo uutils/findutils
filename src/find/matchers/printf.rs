@@ -5,12 +5,16 @@
 // https://opensource.org/licenses/MIT.
 
 use std::borrow::Cow;
+#[cfg(unix)]
+use std::cell::RefCell;
 use std::error::Error;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[cfg(unix)]
+use super::fs::{fs_type_for_dev, MountListError};
 use super::{FileType, Matcher, MatcherIO, StdoutErrors, WalkEntry, WalkError};
 
 #[cfg(unix)]
@@ -650,14 +654,7 @@ fn format_directive<'entry>(
         FormatDirective::Filesystem => "".into(),
         #[cfg(unix)]
         FormatDirective::Filesystem => {
-            let dev_id = meta()?.dev().to_string();
-            let fs_list =
-                uucore::fsext::read_fs_list().expect("Could not find the filesystem info");
-            fs_list
-                .into_iter()
-                .rfind(|fs| fs.dev_id == dev_id)
-                .map_or_else(String::new, |fs| fs.fs_type)
-                .into()
+            fs_type_for_dev(meta()?.dev().to_string(), &RefCell::new(None))?.into()
         }
 
         #[cfg(not(unix))]
@@ -861,6 +858,10 @@ impl Printf {
                             write!(out, "{:pad$}", "")?;
                         }
                     }
+                    #[cfg(unix)]
+                    Err(e) if e.is::<MountListError>() => {
+                        return Err(std::io::Error::other(MountListError));
+                    }
                     Err(e) => {
                         let diagnostic = format!(
                             "Error processing '{}': {}",
@@ -878,6 +879,13 @@ impl Printf {
     }
 
     fn handle_output_error(&self, error: &std::io::Error, matcher_io: &mut MatcherIO) {
+        #[cfg(unix)]
+        if let Some(inner) = error.get_ref() {
+            if inner.is::<MountListError>() {
+                matcher_io.report_fatal(inner);
+                return;
+            }
+        }
         let Some((_, path)) = &self.output_file else {
             // Not every error is a failed write: keep this one after the output.
             matcher_io.flush_output();
@@ -1041,6 +1049,20 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Err(ErrorKind::StorageFull.into())
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_missing_mount_list_ends_the_walk() {
+        let deps = FakeDependencies::new();
+        let mut matcher_io = deps.new_matcher_io();
+
+        Printf::new("%F", None)
+            .unwrap()
+            .handle_output_error(&std::io::Error::other(MountListError), &mut matcher_io);
+
+        assert_eq!(matcher_io.exit_code(), 1);
+        assert!(matcher_io.should_quit());
     }
 
     #[test]

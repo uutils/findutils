@@ -2959,6 +2959,49 @@ fn find_fs() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn find_without_a_mount_list() {
+    // An empty /proc hides the list. Not everyone may create the namespaces
+    // for that, and some systems don't come with unshare.
+    let without_mount_list = |args: &[&str]| {
+        std::process::Command::new("unshare")
+            .args(["-rm", "sh", "-c"])
+            .arg("mount -t tmpfs none /proc || exit 125; exec \"$@\"")
+            .args(["sh", env!("CARGO_BIN_EXE_find"), "test_data/simple"])
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+    };
+    if !without_mount_list(&["-quit"]).is_ok_and(|output| output.status.success()) {
+        eprintln!("skipping: cannot hide the mount list");
+        return;
+    }
+
+    for (args, stdout) in [
+        (&["-printf", "%F\\n"][..], ""),
+        (&["-printf", "%f %F\\n"], "simple "),
+        // -fstype fails before the walk, even if no file reaches it.
+        (&["-fstype", "ext4"], ""),
+        (&["-print", "!", "-fstype", "ext4"], ""),
+        (&["-name", "none", "-fstype", "ext4"], ""),
+    ] {
+        let output = without_mount_list(args).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "find: Cannot read mounted file system list\n",
+            "{args:?}"
+        );
+    }
+
+    // %F only fails once a file gets to it.
+    let output = without_mount_list(&["-name", "none", "-printf", "%F"]).unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[test]
 fn find_newer_missing_reference_names_it() {
     for predicate in ["-newer", "-anewer", "-cnewer", "-newermc", "-samefile"] {
         let result = ucmd()
