@@ -5,7 +5,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::fs::File;
-use std::io::{stderr, Write};
+use std::io::Write;
 
 use super::{Matcher, MatcherIO, StdoutErrors, WalkEntry};
 
@@ -49,24 +49,21 @@ impl Printer {
         // Replacing invalid bytes can change which file the path names.
         let result = out.write_all(&uucore::os_str_as_bytes_lossy(file_info.path().as_os_str()));
 
-        let result = result
-            .and_then(|()| write!(out, "{}", self.delimiter))
-            .and_then(|()| out.flush());
+        let result = result.and_then(|()| write!(out, "{}", self.delimiter));
         if let Err(e) = result {
             if self.output_file.is_none() {
                 self.stdout_errors.handle(&e, matcher_io);
                 return;
             }
             if e.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+                matcher_io.quit();
+                return;
             }
-            writeln!(
-                &mut stderr(),
+            matcher_io.report(format_args!(
                 "Error writing {:?} for {}",
                 file_info.path().to_string_lossy(),
                 e
-            )
-            .unwrap();
+            ));
             matcher_io.set_exit_code(1);
         }
     }

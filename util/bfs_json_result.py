@@ -13,6 +13,7 @@ Output format matches util/gnu_json_result.py and is consumed by
 compare_test_results.py:
 
     {
+      "suite_ref": "<git commit of the bfs tree>",
       "summary": {"total": N, "passed": P, "failed": F, "skipped": S},
       "tests": [{"name": "...", "status": "PASS|FAIL|SKIP"}, ...]
     }
@@ -20,6 +21,7 @@ compare_test_results.py:
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,12 +39,24 @@ def collect(log_file):
     return tests
 
 
+def suite_ref(log_file):
+    """Return the commit of the bfs checkout that contains `log_file`, or None."""
+    root = Path(log_file).parent
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def build(log_file):
     tests = collect(log_file)
     passed = sum(1 for s in tests.values() if s == "PASS")
     failed = sum(1 for s in tests.values() if s == "FAIL")
     skipped = sum(1 for s in tests.values() if s == "SKIP")
     return {
+        "suite_ref": suite_ref(log_file),
         "summary": {
             "total": len(tests),
             "passed": passed,

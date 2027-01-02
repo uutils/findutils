@@ -136,6 +136,82 @@ fn xargs_null_conflict() {
         .stdout_only("ab c\nd\tef\n");
 }
 
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["a\n\nb\n"])]
+#[case::comma(&["-d,"], "a,,b,", &["a\n\nb\n"])]
+#[case::newline(&["-d\\n"], "a\n\nb", &["a\n\nb\n"])]
+#[case::leading_and_trailing(&["-0"], "\0a\0\0", &["\na\n\n"])]
+#[case::no_run_if_empty(&["-0", "-r"], "\0", &["\n"])]
+#[case::max_args(&["-0", "-n2"], "a\0\0b\0", &["a\n\n", "b\n"])]
+#[case::max_lines_comma(&["-d,", "-L2"], "a,,b,", &["a\n\n", "b\n"])]
+#[case::max_lines_newline(&["-d\\n", "-L2"], "a\n\nb\n", &["a\n\n", "b\n"])]
+fn xargs_delimiter_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_batches: &[&str],
+) {
+    let expected: String = expected_batches
+        .iter()
+        .map(|batch| ["args=\n--no_print_cwd\n", batch].concat())
+        .collect();
+    ucmd()
+        .args(options)
+        .args(&[
+            path_to_testing_commandline().as_str(),
+            "-",
+            "--no_print_cwd",
+        ])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[rstest::rstest]
+#[case::null(&["-0"], "a\0\0b\0", &["xay", "xy", "xby"])]
+#[case::comma(&["-d,"], "a,,b,", &["xay", "xy", "xby"])]
+#[case::newline(&["-d\\n"], "a\n\nb\n", &["xay", "xy", "xby"])]
+// Without -0 or -d, -I reads lines and skips empty ones.
+#[case::no_delimiter(&[], "a\n\nb\n", &["xay", "xby"])]
+fn xargs_replace_empty_items(
+    #[case] options: &[&str],
+    #[case] input: &str,
+    #[case] expected_args: &[&str],
+) {
+    let expected: String = expected_args
+        .iter()
+        .map(|arg| ["args=\n--no_print_cwd\n", arg, "\n"].concat())
+        .collect();
+    ucmd()
+        .args(options)
+        .args(&["-I{}", &path_to_testing_commandline()])
+        .args(&["-", "--no_print_cwd", "x{}y"])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
+// echo plus its terminator takes five bytes; the empty argument takes one.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::comma_8("-d,", "8", "a,,b,", "a \nb\n")]
+#[case::comma_9("-d,", "9", "a,,b,", "a \nb\n")]
+#[case::comma_10("-d,", "10", "a,,b,", "a  b\n")]
+#[case::newline_8("-d\\n", "8", "a\n\nb\n", "a \nb\n")]
+#[case::newline_9("-d\\n", "9", "a\n\nb\n", "a \nb\n")]
+#[case::newline_10("-d\\n", "10", "a\n\nb\n", "a  b\n")]
+fn xargs_explicit_delimiter_size_limit_empty_items(
+    #[case] option: &str,
+    #[case] limit: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+) {
+    ucmd()
+        .args(&[option, "-s", limit])
+        .pipe_in(input)
+        .succeeds()
+        .stdout_only(expected);
+}
+
 #[test]
 fn xargs_if_empty() {
     // Should echo at least once still.
@@ -249,6 +325,26 @@ fn xargs_max_args_lines_conflict() {
             .stderr_contains("mutually exclusive")
             .stdout_is("ab  cd ef bar\ngh i bar\njkl bar\n");
     }
+}
+
+#[test]
+fn xargs_max_lines_long_option_is_the_long_form_of_l() {
+    // The value is optional and must be attached, so `echo` is the command.
+    ucmd()
+        .args(&["--max-lines", "echo", "-"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_only("- u v\n- w\n");
+
+    ucmd()
+        .args(&["-n3", "--max-lines=1"])
+        .pipe_in("u v\nw\n")
+        .succeeds()
+        .stdout_is("u v\nw\n")
+        .stderr_is(
+            "xargs: warning: options --max-args and --max-lines/-l are mutually \
+             exclusive, ignoring previous --max-args value\n",
+        );
 }
 
 #[test]
@@ -731,6 +827,50 @@ fn xargs_exec_urgent_failure_parallel() {
 }
 
 #[test]
+fn xargs_parallel_runs_all_commands_before_a_failure() {
+    // The seventh line gets too long once it replaces both `{}`. The lines
+    // before it still have to run and the one after it must not. Repeated, as
+    // the threads may start in any order.
+    let input = format!("a\nb\nc\nd\ne\nf\n{}\ng\n", "y".repeat(60));
+    for _ in 0..50 {
+        let result = ucmd()
+            .args(&["-P0", "-s100", "-I{}", "echo", "{}", "{}"])
+            .pipe_in(input.clone())
+            .fails_with_code(1);
+        // On macOS, echo writes each argument on its own.
+        let mut letters: Vec<_> = result.stdout_str().split_whitespace().collect();
+        letters.sort_unstable();
+        assert_eq!(letters.concat(), "aabbccddeeff");
+    }
+}
+
+#[test]
+fn xargs_parallel_runs_all_commands_before_exit_255() {
+    // Every command writes a file, the last one exits with 255.
+    let input = format!("{}--exit_with_urgent_failure", "x ".repeat(30));
+    for _ in 0..20 {
+        let temp_dir = tempfile::tempdir().unwrap();
+        ucmd()
+            .args(&["-P0", "-n1", &path_to_testing_commandline()])
+            .arg(temp_dir.path())
+            .pipe_in(input.clone())
+            .fails_with_code(124);
+        assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 31);
+    }
+}
+
+#[test]
+fn xargs_parallel_failure_wins_over_input_error() {
+    for procs in ["-P1", "-P2", "-P0"] {
+        ucmd()
+            .args(&[procs, "-n1", "this-file-does-not-exist"])
+            .pipe_in("a 'b")
+            .fails_with_code(127)
+            .no_stdout();
+    }
+}
+
+#[test]
 fn xargs_parallel_zero() {
     // `-P 0` runs as many commands at once as possible.
     for arg in ["-P0", "--max-procs=0"] {
@@ -858,6 +998,52 @@ fn xargs_verbose_quotes_like_a_shell() {
         .succeeds()
         .no_stdout()
         .stderr_is("true '' 'x=1' a 'b c' 'd$e' \"it's\" 'f'$'\\t''g'\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_keeps_non_utf8_bytes() {
+    // Without a command, the items are echoed back unchanged.
+    ucmd()
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz\n");
+
+    ucmd()
+        .args(&["-0", "printf", "%s-"])
+        .pipe_in(b"q\xffz\0".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-d", "x", "printf", "%s-"])
+        .pipe_in(b"q\xffzx".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-");
+
+    ucmd()
+        .args(&["-I{}", "printf", "%s-", "a{}b"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"aq\xffzb-");
+
+    // -t shell-quotes the bytes that are not valid UTF-8.
+    ucmd()
+        .args(&["-t", "printf", "%s-"])
+        .pipe_in(b"q\xffz\n".to_vec())
+        .succeeds()
+        .stdout_is_bytes(b"q\xffz-")
+        .stderr_is("printf %s- 'q'$'\\377''z'\n");
+}
+
+#[test]
+fn xargs_replace_empty_pattern() {
+    // As in GNU xargs, `-I ''` replaces an argument that is exactly empty.
+    ucmd()
+        .args(&["-I", "", "echo", "", "a-b"])
+        .pipe_in("x\ny\n")
+        .succeeds()
+        .stdout_is("x a-b\ny a-b\n");
 }
 
 #[test]

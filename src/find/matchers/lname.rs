@@ -4,26 +4,23 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::io::{stderr, Write};
 use std::path::PathBuf;
 
 use super::glob::Pattern;
 use super::{Matcher, MatcherIO, WalkEntry};
 
-fn read_link_target(file_info: &WalkEntry) -> Option<PathBuf> {
-    match file_info.path().read_link() {
+fn read_link_target(file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> Option<PathBuf> {
+    match file_info.read_link() {
         Ok(target) => Some(target),
         Err(err) => {
             // If it's not a symlink, then it's not an error that should be
             // shown.
             if err.kind() != std::io::ErrorKind::InvalidInput {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error reading target of {}: {}",
                     file_info.path().display(),
                     err
-                )
-                .unwrap();
+                ));
             }
 
             None
@@ -45,13 +42,13 @@ impl LinkNameMatcher {
 }
 
 impl Matcher for LinkNameMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         // Followed links have their target's type; dangling links remain symlinks.
         if !file_info.file_type().is_symlink() {
             return false;
         }
 
-        if let Some(target) = read_link_target(file_info) {
+        if let Some(target) = read_link_target(file_info, matcher_io) {
             self.pattern.matches(&target.to_string_lossy())
         } else {
             false

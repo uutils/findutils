@@ -171,13 +171,24 @@ fn test_locate_regex(#[case] input: &str) {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
         .args([
-            "abbbc",
+            r"\<abb[[:alpha:]]c$",
             "--regex",
             format!("--regextype={input}").as_str(),
             DB_FLAG,
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn test_locate_regex_dollar_in_the_middle() {
+    // With the default type it is an ordinary character there, and no name has one.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([".*$.*", "--regex", DB_FLAG])
+        .assert()
+        .failure()
+        .stdout("");
 }
 
 #[rstest]
@@ -397,6 +408,32 @@ fn test_updatedb() {
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn test_updatedb_accepts_root_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/"])
+        .arg(format!("--output={}", tmp.path().join("db").display()))
+        .assert()
+        .success();
+}
+
+#[test]
+fn test_updatedb_rejects_trailing_slash_in_prunepaths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("db");
+    let result = Command::cargo_bin("updatedb")
+        .unwrap()
+        .args(["--localpaths=test_data", "--prunepaths=/tmp /var/tmp/"])
+        .arg(format!("--output={}", db.display()))
+        .assert()
+        .code(1);
+    let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(stderr.contains("/var/tmp/: pruned paths should not contain trailing slashes"));
+    assert!(!db.exists());
 }
 
 #[test]
@@ -848,4 +885,34 @@ fn test_updatedb_writes_in_place_in_read_only_directory() {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
     assert_eq!(std::fs::metadata(&db).unwrap().ino(), inode);
+}
+
+// a path that find prints twice in a row must not hide the entries that follow it
+#[test]
+fn test_updatedb_repeated_path() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let twice = dir.path().join("listed-twice");
+    let after = dir.path().join("zz-after");
+    std::fs::write(&twice, b"").unwrap();
+    std::fs::write(&after, b"").unwrap();
+    let db = dir.path().join("db");
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            format!("--localpaths={0} {0} {1}", twice.display(), after.display()),
+            format!("--output={}", db.display()),
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            "zz-after".to_string(),
+            format!("--database={}", db.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", after.display()));
 }

@@ -212,6 +212,10 @@ impl Iterator for Frcoder<'_> {
         if self.reader.read_until(b'\0', &mut path).ok()? == 0 {
             return None;
         }
+        // the delimiter must not count as shared, or a repeated path is written without it
+        if path.last() == Some(&b'\0') {
+            path.pop();
+        }
 
         let prefix = path
             .iter()
@@ -232,6 +236,7 @@ impl Iterator for Frcoder<'_> {
         }
 
         out.extend(path.iter().skip(prefix));
+        out.push(b'\0');
 
         self.prefix = prefix;
         self.prev = Some(path);
@@ -315,6 +320,12 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
         clauses.push(clause);
     }
     for path in config.prune_paths.iter().filter_map(|p| p.to_str()) {
+        if path != "/" && path.ends_with('/') {
+            return Err(USimpleError::new(
+                1,
+                format!("{path}: pruned paths should not contain trailing slashes"),
+            ));
+        }
         clauses.push(vec![
             String::from("-regex"),
             path.to_string(),

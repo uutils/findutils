@@ -27,6 +27,9 @@ jobs:
           sudo apt-get build-dep findutils
       - name: Run GNU tests
         shell: bash
+        env:
+          RUN_EXPENSIVE_TESTS: "yes"
+          RUN_ROOT_TESTS: "yes"
         run: |
           cd findutils
           bash util/build-gnu.sh ||:
@@ -120,7 +123,7 @@ jobs:
         with:
           repository: tavianator/bfs
           path: bfs
-          ref: "4.0"
+          ref: "4.1.7"
       - name: Install dependencies
         shell: bash
         run: |

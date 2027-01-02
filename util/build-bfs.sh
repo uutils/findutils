@@ -17,7 +17,7 @@ FIND=$(readlink -f target/release/find)
 
 cd ../bfs
 ./configure NOLIBS=y
-make -j "$(nproc)" bin/tests/{mksock,xtouch}
+make -j "$(nproc)" bin/tests/{mksock,ptyx,xtouch}
 
 # Run the GNU find compatibility tests by default
 if test "$#" -eq 0; then

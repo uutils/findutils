@@ -383,6 +383,27 @@ fn mindepth_skips_broken_symlink_when_following() {
 }
 
 #[test]
+#[cfg(unix)]
+fn symlink_cycle_is_named_when_following() {
+    let temp_dir = Builder::new().prefix("find_cycle_").tempdir().unwrap();
+    let root = temp_dir.path();
+    fs::create_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink("..", root.join("dir/up")).unwrap();
+    File::create(root.join("file")).unwrap();
+
+    // The walk goes on after the cycle
+    ucmd()
+        .current_dir(root)
+        .args(&["-L", ".", "-sorted"])
+        .fails_with_code(1)
+        .stdout_is(".\n./dir\n./file\n")
+        .stderr_is(
+            "find: File system loop detected; \
+             the following directory is part of the cycle: './dir/up'\n",
+        );
+}
+
+#[test]
 fn expression_diagnostics_stay_out_of_the_way_of_scripts() {
     // A test harness captures stderr, so it is never a terminal and the error
     // must stay the single GNU-compatible line -- which is what the GNU and
@@ -722,9 +743,72 @@ fn files0_stdin_with_ok_is_rejected() {
             .fails()
             .no_stdout()
             .stderr_contains(
-                "option -files0-from reading from standard input cannot be combined \
-                 with -ok, -okdir",
+                "when -ok or -okdir is in use, the option -files0-from \
+                 cannot also read from standard input",
             );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn files0_dev_stdin_with_ok_is_rejected() {
+    for action in ["-ok", "-okdir"] {
+        ucmd()
+            .args(&["-files0-from", "/dev/stdin", action, "echo", "{}", ";"])
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(
+                "when -ok or -okdir is in use, the option \
+                 -files0-from cannot also read from standard input, but the \
+                 file ('/dev/stdin') used for -files0-from appears to refer \
+                 to the same file as the standard input",
+            );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn files0_same_file_as_stdin_is_rejected() {
+    let temp_dir = Builder::new().tempdir().unwrap();
+    let list = temp_dir.path().join("list.txt");
+
+    fs::write(&list, b"test_data/simple\0").unwrap();
+
+    for action in ["-ok", "-okdir"] {
+        ucmd()
+            .arg("-files0-from")
+            .arg(&list)
+            .args(&[action, "echo", "{}", ";"])
+            .set_stdin(File::open(&list).unwrap())
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(format!(
+                "when -ok or -okdir is in use, the option \
+                 -files0-from cannot also read from standard input, but the \
+                 file ('{}') used for -files0-from appears to refer \
+                 to the same file as the standard input",
+                list.display()
+            ));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn files0_with_closed_stdin_is_allowed() {
+    let temp_dir = Builder::new().tempdir().unwrap();
+    let list = temp_dir.path().join("list.txt");
+    fs::write(&list, b"").unwrap();
+
+    for action in ["-ok", "-okdir"] {
+        TestScenario::new("find")
+            .cmd_shell(format!(
+                "exec '{}' -files0-from '{}' {} echo '{{}}' ';' <&-",
+                env!("CARGO_BIN_EXE_find"),
+                list.display(),
+                action,
+            ))
+            .succeeds()
+            .no_output();
     }
 }
 
@@ -1286,6 +1370,140 @@ fn regex_type_parentheses(
         .stdout_only(fix_up_slashes(&format!("d/{expected}\n")));
 }
 
+// In the C locale every byte is a character, even in a valid UTF-8 sequence.
+// APFS rejects non-UTF-8 filenames.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[rstest::rstest]
+#[case::c_two_bytes(&[("LC_ALL", "C")], "./..", b"./\xc3\xa9\n./\xe2\x84\n")]
+#[case::c_one_byte(&[("LC_ALL", "C")], "./.", b"./\xff\n")]
+#[case::c_negated_bracket(&[("LC_ALL", "C")], "./[^a][^a]", b"./\xc3\xa9\n./\xe2\x84\n")]
+#[case::c_literal(&[("LC_ALL", "C")], "./é", b"./\xc3\xa9\n")]
+#[case::utf8_one_character(&[("LC_ALL", "C.UTF-8")], "./[é]", b"./\xc3\xa9\n")]
+// An empty LC_ALL counts as unset, and LC_CTYPE comes before LANG.
+#[case::lc_ctype_c(
+    &[("LC_ALL", ""), ("LC_CTYPE", "C"), ("LANG", "C.UTF-8")],
+    "./..",
+    b"./\xc3\xa9\n./\xe2\x84\n"
+)]
+#[case::lc_ctype_utf8(
+    &[("LC_ALL", ""), ("LC_CTYPE", "C.UTF-8"), ("LANG", "C")],
+    "./[é]",
+    b"./\xc3\xa9\n"
+)]
+fn regex_uses_locale_encoding(
+    #[values("-regex", "-iregex")] predicate: &str,
+    #[case] env: &[(&str, &str)],
+    #[case] pattern: &str,
+    #[case] expected: &[u8],
+) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    for name in [b"\xc3\xa9".as_slice(), b"\xe2\x84", b"\xff"] {
+        File::create(temp_dir.path().join(OsStr::from_bytes(name))).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .envs(env.iter().copied())
+        .args(&[".", "-sorted", predicate, pattern])
+        .succeeds()
+        .no_stderr()
+        .stdout_is_bytes(expected);
+}
+
+#[rstest::rstest]
+#[case("emacs", r".*\y.*", "y")]
+#[case("emacs", r".*/\n", "n")]
+#[case("posix-extended", r".*\Y.*", "Y")]
+#[case("posix-basic", r".*/\t", "t")]
+#[case("emacs", ".*$.*", "a$b")]
+#[case("emacs", ".*^.*", "a^b")]
+fn regex_type_ordinary_characters(
+    #[case] regex_type: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    // Y and y are the same file on macOS and Windows.
+    for name in ["a", "n", "t", expected] {
+        File::create(temp_dir.path().join(name)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[".", "-regextype", regex_type, "-regex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(fix_up_slashes(&format!("./{expected}\n")));
+}
+
+#[rstest::rstest]
+#[case("emacs", "d/[[:digit:]]+", "12")]
+#[case("emacs", r"d/\w\s\w", "a b")]
+#[case("emacs", "d/a[z-a]?b", "ab")]
+#[case("grep", r"d/a\Sb", "a+b")]
+#[case("posix-basic", r"d/\(12\|x\)", "12")]
+#[case("posix-basic", r"d/\w*b", "ab")]
+#[case("posix-extended", r"d/\w+\>\Sb", "a+b")]
+#[case("posix-extended", r"\`d/a\Bb\'", "ab")]
+#[case("sed", r"d/a\+b", "ab")]
+#[case("sed", r"d/[^[:space:]]a\?b", "ab")]
+fn regex_type_gnu_operators(
+    #[case] regex_type: &str,
+    #[case] pattern: &str,
+    #[case] expected: &str,
+) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    for name in ["12", "a b", "a+b", "ab"] {
+        File::create(temp_dir.path().join("d").join(name)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["d", "-regextype", regex_type, "-regex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(fix_up_slashes(&format!("d/{expected}\n")));
+}
+
+#[rstest::rstest]
+#[case(r"d/.*\t.*", "")]
+#[case(r"d/.*\(t\|\t\)", "T")]
+#[case(r"d/\q?[\a]", "a")]
+fn iregex_escaped_lower_case_letter(#[case] pattern: &str, #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("find_regex_").tempdir().unwrap();
+    fs::create_dir(temp_dir.path().join("d")).unwrap();
+    for name in ["a", "T"] {
+        File::create(temp_dir.path().join("d").join(name)).unwrap();
+    }
+
+    let output = if expected.is_empty() {
+        String::new()
+    } else {
+        fix_up_slashes(&format!("d/{expected}\n"))
+    };
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["d", "-iregex"])
+        .arg(fix_up_regex_slashes(pattern))
+        .succeeds()
+        .no_stderr()
+        .stdout_only(output);
+}
+
+#[test]
+fn iregex_unclosed_bracket() {
+    ucmd()
+        .args(&["test_data/simple", "-iregex", r".*[\t"])
+        .fails()
+        .no_stdout();
+}
+
 #[test]
 fn empty_files() {
     let temp_dir = Builder::new().prefix("find_cmd_").tempdir().unwrap();
@@ -1488,6 +1706,7 @@ fn access_time_of_directories_is_from_before_reading_them() {
     ] {
         for expression in [
             &["-depth", "-atime", "-30"][..],
+            &["-depth", "-sorted", "-atime", "-30"],
             #[cfg(unix)]
             &["-depth", "-used", "-20"],
             // -empty reads the directory before -atime is reached
@@ -2077,6 +2296,23 @@ fn find_printf_precision_too_large() {
 }
 
 #[test]
+fn find_path_after_expression() {
+    ucmd()
+        .args(&["-print", "test_data"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `test_data'")
+        .stdout_is("");
+    ucmd()
+        .args(&["test_data", "-name", "a", "other", "-print"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `other'");
+    ucmd()
+        .args(&["test_data", "-print", "-"])
+        .fails_with_code(1)
+        .stderr_contains("paths must precede expression: `-'");
+}
+
+#[test]
 fn find_printf_multibyte_char_after_directive() {
     ucmd()
         .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%€\\n"])
@@ -2090,8 +2326,33 @@ fn find_printf_multibyte_char_after_directive() {
         .stdout_is("\\€\n");
     ucmd()
         .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%A€"])
-        .fails()
-        .stderr_contains(format!("{PROGRAM}: Invalid time specifier"));
+        .succeeds()
+        .stdout_is("%€");
+}
+
+#[test]
+fn find_printf_unknown_time_specifier() {
+    // Conversions strftime does not know are printed as written, not rejected;
+    // %T% is still strftime's literal %.
+    ucmd()
+        .args(&[
+            "./test_data/simple",
+            "-maxdepth",
+            "0",
+            "-printf",
+            "%Tq|%Af|%CN|%TE|%T%\\n",
+        ])
+        .succeeds()
+        .stdout_is("%q|%f|%N|%E|%\n");
+}
+
+#[test]
+fn find_printf_time_directive_at_end() {
+    ucmd()
+        .args(&["./test_data/simple", "-maxdepth", "0", "-printf", "%T"])
+        .succeeds()
+        .stdout_is("%T")
+        .stderr_contains("format directive `%T' should be followed by another character");
 }
 
 #[cfg(unix)]
@@ -3009,6 +3270,69 @@ fn find_fprint_dev_stderr_writes_to_standard_error() {
 }
 
 #[test]
+fn find_output_actions_share_same_file() {
+    let temp_dir = Builder::new()
+        .prefix("find_shared_output_")
+        .tempdir()
+        .unwrap();
+    let search_path = temp_dir.path().join("search");
+    fs::create_dir(&search_path).unwrap();
+    let out_file = temp_dir.path().join("output");
+    let search_path_str = search_path.to_str().unwrap();
+    let out_file_str = out_file.to_str().unwrap();
+
+    ucmd()
+        .args(&[
+            search_path_str,
+            "-maxdepth",
+            "0",
+            "-fprintf",
+            out_file_str,
+            "%p\n",
+            "-fprint0",
+            out_file_str,
+        ])
+        .succeeds()
+        .no_output();
+
+    let expected = format!("{search_path_str}\n{search_path_str}\0").into_bytes();
+    assert_eq!(fs::read(out_file).unwrap(), expected);
+}
+
+#[rstest::rstest]
+#[case::fprint_same_path("-fprint", "output")]
+#[case::fls_same_path("-fls", "output")]
+#[case::dot_prefix("-fprint", "./output")]
+#[case::through_parent("-fls", "search/../output")]
+#[case::hard_link("-fprint", "alias")]
+fn find_output_actions_share_file_under_other_names(
+    #[case] first_action: &str,
+    #[case] second_path: &str,
+) {
+    let temp_dir = Builder::new()
+        .prefix("find_output_alias_")
+        .tempdir()
+        .unwrap();
+    let out_file = temp_dir.path().join("output");
+    fs::create_dir(temp_dir.path().join("search")).unwrap();
+    File::create(&out_file).unwrap();
+    fs::hard_link(&out_file, temp_dir.path().join("alias")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["search", "-maxdepth", "0", first_action, "output"])
+        .args(&["-fprint", second_path])
+        .succeeds()
+        .no_output();
+
+    let contents = fs::read_to_string(out_file).unwrap();
+    let lines: Vec<_> = contents.lines().collect();
+    assert_eq!(lines.len(), 2, "{contents:?}");
+    assert!(lines[0].ends_with("search"), "{contents:?}");
+    assert_eq!(lines[1], "search");
+}
+
+#[test]
 fn find_follow() {
     ucmd()
         .args(&["test_data/links/link-f", "-follow"])
@@ -3041,6 +3365,9 @@ fn create_symlink_following_fixture(root: &Path) {
 #[case::physical(&["-P"], &[], &[], ["broken-link\ndir-link\nfile-link\n"; 2])]
 #[case::roots(&["-H"], &[], &[], ["broken-link\n", "broken-link\ndir-link\nfile-link\n"])]
 #[case::logical(&["-L"], &[], &[], ["broken-link\n"; 2])]
+#[case::combined_hl(&["-HL"], &[], &[], ["broken-link\n"; 2])]
+#[case::combined_lh(&["-LH"], &[], &[], ["broken-link\n", "broken-link\ndir-link\nfile-link\n"])]
+#[case::combined_hlp(&["-HLP"], &[], &[], ["broken-link\ndir-link\nfile-link\n"; 2])]
 #[case::follow(&[], &["-follow"], &[], ["broken-link\n"; 2])]
 #[case::trailing_follow(&[], &[], &["-follow"], ["broken-link\n"; 2])]
 fn find_lname_respects_symlink_following(
@@ -3525,23 +3852,140 @@ fn find_reports_stdout_write_error_once() {
     }
 }
 
-#[test]
+#[rstest::rstest]
+#[case::exec(&["-exec", "touch", "{file}", ";"])]
+#[case::exec_plus(&["-exec", "touch", "{file}", "{}", "+"])]
+#[case::execdir_plus(&["-execdir", "touch", "{file}", "{}", "+"])]
 #[cfg(unix)]
-fn find_stops_when_stdout_pipe_is_closed() {
+fn find_stops_when_stdout_pipe_is_closed(#[case] command: &[&str]) {
     let temp_dir = Builder::new().prefix("find_closed_pipe").tempdir().unwrap();
-    let printed = temp_dir.path().join("printed");
+    let executed = temp_dir.path().join("executed");
+    let command: Vec<String> = command
+        .iter()
+        .map(|arg| arg.replace("{file}", executed.to_str().unwrap()))
+        .collect();
     for action in [&["-print"][..], &["-ls"], &["-printf", "%p\n"]] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
         ucmd()
             .arg("test_data/simple")
             .args(action)
-            .args(&["-fprint", printed.to_str().unwrap()])
+            .args(&command)
             .set_stdout(writer)
             .run()
             .no_stderr();
-        assert_eq!(fs::read_to_string(&printed).unwrap(), "");
+        assert!(!executed.exists(), "{action:?}");
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn find_stops_at_walk_error_when_stdout_pipe_is_closed() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "missing1", "missing2"])
+        .set_stdout(writer)
+        .fails_with_code(1)
+        .stderr_is(format!(
+            "{PROGRAM}: 'missing1': No such file or directory\n"
+        ));
+}
+
+/// The write that fails is larger than the output buffer, which it leaves empty.
+#[rstest::rstest]
+#[case::exec_plus("-exec")]
+#[case::execdir_plus("-execdir")]
+#[cfg(unix)]
+fn find_skips_pending_batch_after_large_write_to_closed_pipe(#[case] action: &str) {
+    let temp_dir = Builder::new().prefix("find_closed_pipe").tempdir().unwrap();
+    let executed = temp_dir.path().join("executed");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0"])
+        .args(&[action, "touch", executed.to_str().unwrap(), "{}", "+"])
+        .args(&["-printf", &"y".repeat(100_000)])
+        .set_stdout(writer)
+        .run()
+        .no_stderr();
+    assert!(!executed.exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn find_skips_next_starting_point_when_pending_batch_finds_closed_pipe() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    ucmd()
+        .args(&["test_data/simple", "missing", "-maxdepth", "0", "-print"])
+        .args(&["-exec", "echo", "{}", "+"])
+        .set_stdout(writer)
+        .succeeds()
+        .no_stderr();
+}
+
+#[test]
+#[cfg(unix)]
+fn find_runs_pending_batch_after_quit() {
+    ucmd()
+        .args(&["test_data/simple", "-maxdepth", "0", "-print"])
+        .args(&["-exec", "echo", "batch", "{}", "+", "-quit"])
+        .succeeds()
+        .stdout_only("test_data/simple\nbatch test_data/simple\n");
+}
+
+#[rstest::rstest]
+#[case::exec(&["-name", "b", "-exec", "echo", "ran", ";"], "ran\n")]
+#[case::exec_plus(&["-name", "b", "-exec", "echo", "ran", "{}", "+"], "ran b\n")]
+#[case::delete(&["-name", "b", "-delete"], "Failed to delete")]
+#[case::printf(&["-printf", "%.3000000000p"], "find: 'standard output': Value too large")]
+#[case::ok(&["-ok", "echo", "{}", ";"], "< echo ... b > ? ")]
+#[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nError getting file size")]
+#[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: /dev/full: "))]
+#[cfg(unix)]
+fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expected: &str) {
+    use std::io::Read;
+
+    let temp_dir = Builder::new().prefix("find_order").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("b/inside")).unwrap();
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    // stdout and stderr share one pipe, like `find ... 2>&1 | cat`.
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["b", "-maxdepth", "0", "-print"])
+        .args(action)
+        .pipe_in("n\n")
+        .ignore_stdin_write_error()
+        .set_stdout(writer.try_clone().unwrap())
+        .set_stderr(writer)
+        .run();
+    let mut output = String::new();
+    reader.read_to_string(&mut output).unwrap();
+    assert!(output.starts_with(&format!("b\n{expected}")), "{output:?}");
+}
+
+#[rstest::rstest]
+#[case::empty(&["-maxdepth", "0", "-print", "-empty"])]
+#[case::walk(&["-print"])]
+#[cfg(unix)]
+fn find_output_comes_before_unreadable_directory_error(#[case] args: &[&str]) {
+    use std::io::Read;
+
+    with_unreadable_dir("find_order_", "closed", |root| {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        ucmd()
+            .current_dir(root)
+            .arg("closed")
+            .args(args)
+            .set_stdout(writer.try_clone().unwrap())
+            .set_stderr(writer)
+            .run();
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+        let expected = format!("closed\n{PROGRAM}: 'closed': Permission denied\n");
+        assert_eq!(output, expected);
+    });
 }
 
 #[test]
@@ -4184,4 +4628,348 @@ fn find_debug_option() {
         .no_stderr()
         .stdout_contains("Valid arguments for -D:\n")
         .stdout_does_not_contain("bogus");
+}
+
+/// Creates `depth` nested directories named `name`, each with an empty file,
+/// a link to it and a dangling one, and returns the last one. The path may get longer than
+/// what the system calls take.
+#[cfg(unix)]
+fn create_nested_dirs(root: &Path, name: &str, depth: usize) -> walkdir::cursor::Dir {
+    let mut dir = walkdir::cursor::Dir::open(root).unwrap();
+    for _ in 0..depth {
+        dir.create_dir(name).unwrap();
+        dir = dir.open_dir(name).unwrap();
+        rustix::fs::symlinkat("leaf", &dir, "link").unwrap();
+        rustix::fs::symlinkat("nowhere", &dir, "dangling").unwrap();
+        let mut options = walkdir::OpenOptions::new();
+        dir.open_file_with("leaf", options.write(true).create(true))
+            .unwrap();
+    }
+    dir
+}
+
+#[rstest::rstest]
+#[case::name(&["-name", "leaf"], 20)]
+#[case::metadata(&["-links", "1", "-type", "f"], 20)]
+#[case::empty(&["-type", "f", "-empty"], 20)]
+#[case::not_empty_dir(&["-type", "d", "!", "-empty"], 21)]
+#[case::link_target(&["-lname", "leaf"], 20)]
+#[case::xtype(&["-type", "l", "-xtype", "f"], 20)]
+#[case::readable(&["-type", "f", "-readable"], 20)]
+#[case::writable(&["-type", "f", "-writable"], 20)]
+#[case::executable(&["-type", "d", "-executable"], 21)]
+#[case::ls(&["-lname", "leaf", "-ls"], 20)]
+#[case::printf_link_target(&["-type", "l", "-printf", "%l\\n"], 40)]
+#[case::depth(&["-depth", "-type", "d"], 21)]
+#[case::dangling_links(&["-follow", "-lname", "nowhere"], 20)]
+#[cfg(unix)]
+fn paths_longer_than_path_max(#[case] args: &[&str], #[case] expected: usize) {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"n".repeat(230), 20);
+
+    let result = ucmd().arg(temp_dir.path()).args(args).succeeds();
+    result.no_stderr();
+    assert_eq!(result.stdout_str().lines().count(), expected);
+}
+
+#[test]
+#[cfg(unix)]
+fn paths_longer_than_path_max_target_type() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"t".repeat(230), 20);
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-name", "link", "-printf", "%Y\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_is("f\n".repeat(20));
+}
+
+#[test]
+#[cfg(unix)]
+fn paths_longer_than_path_max_samefile() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    let last = create_nested_dirs(temp_dir.path(), &"s".repeat(230), 20);
+    let reference = temp_dir.path().join("reference");
+    fs::write(&reference, "").unwrap();
+    rustix::fs::linkat(
+        rustix::fs::CWD,
+        &reference,
+        &last,
+        "same",
+        rustix::fs::AtFlags::empty(),
+    )
+    .unwrap();
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-samefile", reference.to_str().unwrap(), "-printf", "%f\n"])
+        .succeeds()
+        .stdout_contains("same\n")
+        .stdout_contains("reference\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn delete_paths_longer_than_path_max() {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), &"d".repeat(230), 20);
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["-mindepth", "1", "-delete"])
+        .succeeds()
+        .no_output();
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+/// More levels than files that can be open at once, first with a path that
+/// remains short enough.
+#[rstest::rstest]
+#[case::short_path("e")]
+#[case::long_path("eleven_char")]
+#[cfg(unix)]
+fn more_levels_than_open_files(#[case] name: &str) {
+    let temp_dir = Builder::new().prefix("deep").tempdir().unwrap();
+    create_nested_dirs(temp_dir.path(), name, 400);
+
+    let find = env!("CARGO_BIN_EXE_find");
+    let result = TestScenario::new("find")
+        .cmd("sh")
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -name leaf -size 0"#, find])
+        .arg(temp_dir.path())
+        .succeeds();
+    result.no_stderr();
+    assert_eq!(result.stdout_str().lines().count(), 400);
+
+    TestScenario::new("find")
+        .cmd("sh")
+        .args(&["-c", r#"ulimit -n 20; "$0" "$1" -mindepth 1 -delete"#, find])
+        .arg(temp_dir.path())
+        .succeeds()
+        .no_output();
+    assert_eq!(fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+}
+
+#[rstest::rstest]
+#[case::parent_first(&[], "d d/a d/b d/b/x d/b/y d/c d/z")]
+#[case::parent_last(&["-depth"], "d/a d/b/x d/b/y d/b d/c d/z d")]
+#[case::quit(&["-name", "a", "-print", "-quit"], "d/a")]
+#[cfg(unix)]
+fn sorted_dangling_links(#[case] args: &[&str], #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("sorted").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("d/b")).unwrap();
+    File::create(temp_dir.path().join("d/c")).unwrap();
+    File::create(temp_dir.path().join("d/b/y")).unwrap();
+    for link in ["d/a", "d/b/x", "d/z"] {
+        symlink("missing", temp_dir.path().join(link)).unwrap();
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "d", "-sorted"])
+        .args(args)
+        .succeeds()
+        .no_stderr()
+        .stdout_is(format!("{}\n", expected.replace(' ', "\n")));
+}
+
+/// The errors do not change where the dangling links come: the one for a loop
+/// is in order, the one for a link to itself is before the sorted entries.
+#[test]
+#[cfg(unix)]
+fn sorted_dangling_links_with_errors() {
+    let temp_dir = Builder::new().prefix("sorted").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("d/b")).unwrap();
+    symlink("missing", temp_dir.path().join("d/b/x")).unwrap();
+    symlink(".", temp_dir.path().join("d/loop")).unwrap();
+    File::create(temp_dir.path().join("d/a")).unwrap();
+    symlink("self", temp_dir.path().join("d/self")).unwrap();
+    symlink("missing", temp_dir.path().join("d/bb")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "d", "-sorted", "-depth"])
+        .fails()
+        .stderr_contains("d/loop")
+        .stdout_is("d/a\nd/b/x\nd/b\nd/bb\nd\n");
+}
+
+/// The starting point is shown as given for every entry, and in the errors.
+#[rstest::rstest]
+#[case::slashes("top//", "top//one top//one/.two top//.three top//")]
+#[case::dot("top/.", "top/./one top/./one/.two top/./.three top/.")]
+#[cfg(unix)]
+fn starting_point_keeps_its_spelling(#[case] start: &str, #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("spelling").tempdir().unwrap();
+    fs::create_dir_all(temp_dir.path().join("top/one")).unwrap();
+    for file in ["top/one/.two", "top/.three"] {
+        File::create(temp_dir.path().join(file)).unwrap();
+    }
+
+    let result = ucmd()
+        .current_dir(temp_dir.path())
+        .args(&[start, "-depth"])
+        .succeeds();
+    let mut found: Vec<_> = result.stdout_str().lines().collect();
+    let mut expected: Vec<_> = expected.split(' ').collect();
+    found.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn starting_point_named_dot_dot() {
+    ucmd()
+        .args(&["test_data/simple/..", "-maxdepth", "0", "-name", ".."])
+        .succeeds()
+        .no_stderr()
+        .stdout_is("test_data/simple/..\n");
+}
+
+/// Only the error tells about a link to a directory that contains it: it must
+/// not reach the actions, such as -delete.
+#[cfg(unix)]
+#[rstest::rstest]
+#[case::links_first(&[], "top\ntop/in\n")]
+#[case::contents_first(&["-depth"], "top/in\ntop\n")]
+#[case::sorted(&["-sorted"], "top\ntop/in\n")]
+fn follow_does_not_list_loops(#[case] options: &[&str], #[case] expected: &str) {
+    let temp_dir = Builder::new().prefix("find_loops_").tempdir().unwrap();
+    let inner = temp_dir.path().join("top/in");
+    fs::create_dir_all(&inner).unwrap();
+    symlink("..", inner.join("to_top")).unwrap();
+    // Above the starting point.
+    symlink("../..", inner.join("to_above")).unwrap();
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["-L", "top"])
+        .args(options)
+        .fails_with_code(1)
+        .stdout_is(expected)
+        .stderr_contains("'top/in/to_top'")
+        .stderr_contains("'top/in/to_above'");
+}
+
+// /proc and / are on different devices.
+#[cfg(target_os = "linux")]
+#[rstest::rstest]
+#[case::xdev("-xdev")]
+#[case::mount("-mount")]
+fn follow_reports_loops_to_other_devices(#[case] option: &str) {
+    ucmd()
+        .args(&["-L", "/proc/self", "-maxdepth", "1", option])
+        .args(&["-name", "root"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("'/proc/self/root'");
+}
+
+#[cfg(unix)]
+#[test]
+fn error_keeps_the_spelling_of_the_starting_point() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_locked_").tempdir().unwrap();
+    let locked = temp_dir.path().join("top/open/locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Permissions do not stop root.
+    if fs::read_dir(&locked).is_ok() {
+        return;
+    }
+
+    ucmd()
+        .current_dir(temp_dir.path())
+        .args(&["top//", "-name", "nothing"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("'top//open/locked'");
+}
+
+#[test]
+fn operators_with_a_leading_dash_are_accepted_with_a_warning() {
+    ucmd()
+        .arg(fix_up_slashes("./test_data/simple"))
+        .args(&["-maxdepth", "1", "-(", "-name", "abbbc", "-)"])
+        .succeeds()
+        .stdout_is(fix_up_slashes("./test_data/simple/abbbc\n"))
+        .stderr_contains(
+            "warning: operator '-(' (with leading dash '-') will no longer be accepted",
+        )
+        .stderr_contains(
+            "warning: operator '-)' (with leading dash '-') will no longer be accepted",
+        );
+}
+
+#[test]
+fn dashed_operators_behave_like_the_plain_ones() {
+    // `-!` negates the next test.
+    ucmd()
+        .arg(fix_up_slashes("./test_data/simple"))
+        .args(&["-name", "abbbc", "-!", "-name", "subdir"])
+        .succeeds()
+        .stdout_is(fix_up_slashes("./test_data/simple/abbbc\n"))
+        .stderr_contains("warning: operator '-!'");
+
+    // `-,` runs both sides and keeps the result of the second.
+    ucmd()
+        .arg(fix_up_slashes("./test_data/simple"))
+        .args(&["-name", "abbbc", "-,", "-name", "subdir"])
+        .succeeds()
+        .stdout_is(fix_up_slashes("./test_data/simple/subdir\n"))
+        .stderr_contains("warning: operator '-,'");
+
+    // Empty dashed parentheses are still an error.
+    ucmd()
+        .args(&["./test_data/simple", "-(", "-)"])
+        .fails()
+        .stderr_contains("empty parentheses are not allowed");
+}
+
+#[rstest::rstest]
+#[case::dashed_open(&["-(", "-name", "abbbc", ")"])]
+#[case::dashed_close(&["(", "-name", "abbbc", "-)"])]
+fn dashed_and_plain_parentheses_can_be_mixed(#[case] expression: &[&str]) {
+    ucmd()
+        .arg(fix_up_slashes("./test_data/simple"))
+        .args(expression)
+        .succeeds()
+        .stdout_is(fix_up_slashes("./test_data/simple/abbbc\n"));
+}
+
+#[test]
+fn dashed_operator_without_a_starting_point() {
+    ucmd()
+        .args(&["-!", "-name", "x", "-maxdepth", "0"])
+        .succeeds()
+        .stdout_is(".\n")
+        .stderr_contains("warning: operator '-!'");
+}
+
+#[test]
+fn dashed_not_without_operand_in_dashed_parentheses() {
+    ucmd()
+        .args(&["-(", "-!", "-)"])
+        .fails_with_code(1)
+        .no_stdout()
+        .stderr_contains("expected an expression between '-!' and ')'");
+}
+
+/// A parenthesis that is the argument of a test does not open a group.
+#[rstest::rstest]
+#[case::plain("(")]
+#[case::dashed("-(")]
+fn parenthesis_as_argument_before_closing(#[case] name: &str) {
+    let temp_dir = Builder::new().prefix("paren").tempdir().unwrap();
+    File::create(temp_dir.path().join(name)).unwrap();
+
+    ucmd()
+        .arg(temp_dir.path())
+        .args(&["(", "-name", name, ")", "-printf", "%f\n"])
+        .succeeds()
+        .no_stderr()
+        .stdout_is(format!("{name}\n"));
 }

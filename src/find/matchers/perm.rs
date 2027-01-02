@@ -9,7 +9,6 @@
 //! even try.
 
 use std::error::Error;
-use std::io::{stderr, Write};
 #[cfg(unix)]
 use uucore::mode::{parse_numeric, parse_symbolic};
 
@@ -62,8 +61,9 @@ mod parsing {
         } else if pattern.contains(|c: char| c.is_ascii_digit()) {
             parse_numeric(0, pattern, for_dir).ok()
         } else {
+            let umask = uucore::mode::get_umask();
             pattern.split(',').try_fold(0, |mode, chunk| {
-                parse_symbolic(mode, chunk, 0, for_dir).ok()
+                parse_symbolic(mode, chunk, umask, for_dir).ok()
             })
         }
     }
@@ -115,7 +115,7 @@ impl PermMatcher {
 
 impl Matcher for PermMatcher {
     #[cfg(unix)]
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         use std::os::unix::fs::PermissionsExt;
         match file_info.metadata() {
             Ok(metadata) => {
@@ -128,25 +128,19 @@ impl Matcher for PermMatcher {
                     .mode_bits_match(pattern, metadata.permissions().mode())
             }
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting permissions for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
         }
     }
 
     #[cfg(not(unix))]
-    fn matches(&self, _dummy_file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        writeln!(
-            &mut stderr(),
-            "Permission matching not available on this platform!"
-        )
-        .unwrap();
+    fn matches(&self, _dummy_file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        matcher_io.report("Permission matching not available on this platform!");
         false
     }
 }
@@ -234,6 +228,17 @@ mod tests {
                 "{pattern}"
             );
         }
+    }
+
+    #[test]
+    fn parsing_omitted_who_uses_umask() {
+        uucore::mode::with_umask(0o002, || {
+            assert_parse("-+rwx", AtLeast, 0o775);
+            assert_parse("-+w", AtLeast, 0o220);
+        });
+        uucore::mode::with_umask(0o022, || {
+            assert_parse("/+rwx", AnyOf, 0o755);
+        });
     }
 
     #[test]

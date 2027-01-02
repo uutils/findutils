@@ -7,7 +7,7 @@
 mod access;
 mod delete;
 mod empty;
-mod entry;
+pub(crate) mod entry;
 pub mod exec;
 pub mod fs;
 mod glob;
@@ -66,6 +66,7 @@ use fs::FileSystemMatcher;
 use ls::Ls;
 use std::{
     cell::Cell,
+    collections::HashMap,
     error::Error,
     fs::{File, Metadata},
     io::{self, stderr, Write},
@@ -74,7 +75,7 @@ use std::{
     str::FromStr,
     time::SystemTime,
 };
-use uucore::error::strip_errno;
+use uucore::{error::strip_errno, fs::FileInformation};
 
 use super::error::{self, ParseError};
 use super::{Config, Dependencies};
@@ -133,14 +134,14 @@ impl Follow {
         let path = path.as_ref();
 
         if self.follow_at_depth(depth) {
-            match path.metadata().map_err(WalkError::from) {
+            match entry::stat(path, true).map_err(WalkError::from) {
                 Ok(meta) => return Ok(meta),
                 Err(e) if !e.is_not_found() => return Err(e),
                 _ => {}
             }
         }
 
-        Ok(path.symlink_metadata()?)
+        Ok(entry::stat(path, false)?)
     }
 }
 
@@ -153,6 +154,7 @@ pub struct MatcherIO<'a> {
     ignore_readdir_race: bool,
     /// The starting point as supplied for this walk.
     starting_point: Option<&'a Path>,
+    stdout_errors: StdoutErrors,
     deps: &'a dyn Dependencies,
 }
 
@@ -164,6 +166,7 @@ impl<'a> MatcherIO<'a> {
             quit: false,
             ignore_readdir_race: false,
             starting_point: None,
+            stdout_errors: StdoutErrors::default(),
             deps,
         }
     }
@@ -176,6 +179,7 @@ impl<'a> MatcherIO<'a> {
         Self {
             starting_point: Some(starting_point),
             ignore_readdir_race: config.ignore_readdir_race,
+            stdout_errors: config.stdout_errors.clone(),
             ..Self::new(deps)
         }
     }
@@ -223,6 +227,24 @@ impl<'a> MatcherIO<'a> {
         self.deps.now()
     }
 
+    /// Writes out the buffered standard output, so that it comes before
+    /// anything a command, a prompt or a diagnostic is about to print. Returns
+    /// whether someone can still read it, i.e. `false` once the pipe is closed.
+    pub(super) fn flush_output(&mut self) -> bool {
+        let result = self.deps.get_output().borrow_mut().flush();
+        if let Err(error) = result {
+            self.stdout_errors.clone().handle(&error, self);
+        }
+        !self.stdout_errors.closed.get()
+    }
+
+    /// Prints a diagnostic to stderr, after the output that precedes it. Must
+    /// not be called while standard output is borrowed.
+    pub(super) fn report(&mut self, message: impl std::fmt::Display) {
+        self.flush_output();
+        let _ = writeln!(&mut stderr(), "{message}");
+    }
+
     /// Prompt the user and return whether they confirmed.  Delegates to
     /// `Dependencies::confirm` so that matchers stay testable without a real
     /// terminal — unit tests inject preset responses via `FakeDependencies`.
@@ -238,11 +260,15 @@ impl<'a> MatcherIO<'a> {
 #[derive(Clone, Default)]
 pub(crate) struct StdoutErrors {
     reported: Rc<Cell<bool>>,
+    /// Whether a write found the pipe closed. A later flush may have nothing
+    /// left to write, and so succeed.
+    closed: Rc<Cell<bool>>,
 }
 
 impl StdoutErrors {
     pub(crate) fn handle(&self, error: &std::io::Error, matcher_io: &mut MatcherIO) {
         if error.kind() == std::io::ErrorKind::BrokenPipe {
+            self.closed.set(true);
             matcher_io.quit();
             return;
         }
@@ -348,8 +374,10 @@ pub fn build_top_level_matcher(
     args: &[&str],
     config: &mut Config,
 ) -> Result<Box<dyn Matcher>, Box<dyn Error>> {
+    let mut output_files = HashMap::new();
     let mut regex_type = RegexType::default();
-    let (_, top_level_matcher) = build_matcher_tree(args, config, &mut regex_type, 0, None)?;
+    let (_, top_level_matcher) =
+        build_matcher_tree(args, config, &mut regex_type, &mut output_files, 0, None)?;
 
     // -delete turns on -depth, under which -prune does nothing, so a -prune
     // meant to protect a directory from -delete would silently not.
@@ -376,7 +404,7 @@ pub fn build_top_level_matcher(
 
 /// Helper function for `build_matcher_tree`.
 fn are_more_expressions(args: &[&str], index: usize) -> bool {
-    (index < args.len() - 1) && args[index + 1] != ")"
+    (index < args.len() - 1) && !is_close_paren(args[index + 1])
 }
 
 fn convert_arg_to_number(
@@ -536,7 +564,12 @@ fn parse_str_to_newer_args(input: &str) -> Option<(String, String)> {
 
 /// Opens (creating or truncating) the output file of `-fprint` and friends.
 /// `/dev/stdout` and `/dev/stderr` reuse the real streams, `None` means stdout.
-fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
+/// Actions whose paths lead to the same file, however spelled or linked, share
+/// one cursor.
+fn get_or_create_file(
+    path: &str,
+    output_files: &mut HashMap<FileInformation, File>,
+) -> Result<Option<File>, Box<dyn Error>> {
     if path == "/dev/stdout" {
         return Ok(None);
     }
@@ -554,8 +587,17 @@ fn get_or_create_file(path: &str) -> Result<Option<File>, Box<dyn Error>> {
         #[cfg(any(unix, windows))]
         return Ok(Some(handle.into()));
     }
-    let file = File::create(path).map_err(Into::into);
-    Ok(Some(name_file(path, file)?))
+    // Truncating a file again is harmless: nothing is written while parsing.
+    let file = name_file(path, File::create(path).map_err(Into::into))?;
+    let identity = FileInformation::from_file(&file)?;
+    if let Some(shared) = output_files.get(&identity) {
+        return Ok(Some(shared.try_clone()?));
+    }
+    // WASI cannot duplicate handles; a lone output file must still work there.
+    if let Ok(shared) = file.try_clone() {
+        output_files.insert(identity, shared);
+    }
+    Ok(Some(file))
 }
 
 /// What a predicate or operator on the command line resolves to. The parser
@@ -698,6 +740,10 @@ const PREDICATES: &[(&str, Predicate)] = &[
     (",", Predicate::Comma),
     ("(", Predicate::OpenParen),
     (")", Predicate::CloseParen),
+    ("-(", Predicate::OpenParen),
+    ("-)", Predicate::CloseParen),
+    ("-!", Predicate::Not),
+    ("-,", Predicate::Comma),
     ("-follow", Predicate::Follow),
     ("-daystart", Predicate::DayStart),
     ("-noleaf", Predicate::NoLeaf),
@@ -724,6 +770,10 @@ fn lookup_predicate(arg: &str) -> Predicate {
         .iter()
         .find(|(name, _)| *name == arg)
         .map_or(Predicate::Other, |&(_, predicate)| predicate)
+}
+
+fn is_close_paren(arg: &str) -> bool {
+    matches!(lookup_predicate(arg), Predicate::CloseParen)
 }
 
 /// Starts an error about a file given on the command line with the file's
@@ -765,7 +815,7 @@ fn missing_argument_error(args: &[&str], index: usize) -> ParseError {
 /// either because the expression ends there or because a ')' closes it.
 fn missing_operand_error(args: &[&str], index: usize) -> ParseError {
     let operator = args[index];
-    if args.get(index + 1) == Some(&")") {
+    if args.get(index + 1).copied().is_some_and(is_close_paren) {
         ParseError::new(format!(
             "expected an expression between '{operator}' and ')'"
         ))
@@ -828,10 +878,11 @@ fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, conf
     if config.warnings_enabled && is_warnable_global_option(predicate) {
         if let Some(previous) = &config.last_non_option {
             eprintln!(
-                "find: warning: you have specified the global option {argument} after the argument \
+                "{}: warning: you have specified the global option {argument} after the argument \
                  {previous}, but global options are not positional, i.e., {argument} \
                  affects tests specified before it as well as those specified after it.  Please \
-                 specify global options before other arguments."
+                 specify global options before other arguments.",
+                super::program_name()
             );
         }
     }
@@ -852,6 +903,7 @@ fn build_matcher_tree(
     args: &[&str],
     config: &mut Config,
     regex_type: &mut RegexType,
+    output_files: &mut HashMap<FileInformation, File>,
     arg_index: usize,
     mut open_bracket: Option<usize>,
 ) -> Result<(usize, Box<dyn Matcher>), Box<dyn Error>> {
@@ -871,6 +923,12 @@ fn build_matcher_tree(
     while i < args.len() {
         let predicate = lookup_predicate(args[i]);
         let argument = args[i];
+        if matches!(argument, "-(" | "-)" | "-!" | "-,") {
+            eprintln!(
+                "{}: warning: operator '{argument}' (with leading dash '-') will no longer be accepted in future findutils releases!",
+                super::program_name()
+            );
+        }
         warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;
         if !matches!(predicate, Predicate::Files0From) {
@@ -904,7 +962,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Printer::new(PrintDelimiter::Newline, file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -920,7 +978,7 @@ fn build_matcher_tree(
                 // Args + 1: output file path
                 // Args + 2: format string
                 i += 1;
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 let output_path = PathBuf::from(args[i]);
                 i += 1;
                 Some(
@@ -935,7 +993,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Printer::new(PrintDelimiter::Null, file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -953,7 +1011,7 @@ fn build_matcher_tree(
                 }
                 i += 1;
 
-                let file = get_or_create_file(args[i])?;
+                let file = get_or_create_file(args[i], output_files)?;
                 Some(
                     Ls::new(file)
                         .with_stdout_errors(config.stdout_errors.clone())
@@ -986,7 +1044,8 @@ fn build_matcher_tree(
                 {
                     writeln!(
                         &mut stderr(),
-                        "find: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        "{}: warning: '{}' matches against basenames only, but the given pattern contains a directory separator ('/'), thus the expression will evaluate to false all the time.  Did you mean '-wholename'?",
+                        super::program_name(),
                         args[i - 1]
                     )
                     .unwrap();
@@ -1005,7 +1064,8 @@ fn build_matcher_tree(
                 if args[i].ends_with('/') && args[i].chars().any(|c| c != '/') {
                     writeln!(
                         &mut stderr(),
-                        "find: warning: {} {} will not match anything because it ends with /.",
+                        "{}: warning: {} {} will not match anything because it ends with /.",
+                        super::program_name(),
                         args[i - 1],
                         args[i]
                     )
@@ -1347,7 +1407,7 @@ fn build_matcher_tree(
             }
             Predicate::OpenParen => {
                 let (new_arg_index, sub_matcher) =
-                    build_matcher_tree(args, config, regex_type, i + 1, Some(i))?;
+                    build_matcher_tree(args, config, regex_type, output_files, i + 1, Some(i))?;
                 i = new_arg_index;
                 Some(sub_matcher)
             }
@@ -1369,8 +1429,7 @@ fn build_matcher_tree(
                         .into());
                 };
 
-                let bracket = args[i - 1];
-                if bracket == "(" {
+                if open_bracket_index + 1 == i {
                     return Err(ParseError::new(
                         "invalid expression; empty parentheses are not allowed.",
                     )
@@ -1478,6 +1537,17 @@ fn build_matcher_tree(
             Predicate::Other => {
                 // Match GNU find wording for unknown predicates.
                 let Some((x_option, y_option)) = parse_str_to_newer_args(args[i]) else {
+                    // A word that is not an option (or a lone `-`) is a path
+                    // given after the expression has started.
+                    if crate::find::is_path_word(args[i]) {
+                        return Err(ParseError::new(format!(
+                            "paths must precede expression: `{}'",
+                            args[i]
+                        ))
+                        .at(i)
+                        .with_label("not a predicate")
+                        .into());
+                    }
                     let mut err = ParseError::new(format!("unknown predicate `{}'", args[i]))
                         .at(i)
                         .with_label("not a known predicate");
@@ -1635,19 +1705,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_not_needs_expression() {
-        for arg in &["-not", "!"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg], &mut config) {
-                assert!(e.to_string().contains("expected an expression"));
-            } else {
-                panic!("parsing argument lists that end in -not should fail");
-            }
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_not_double_negation() {
         for arg in &["-not", "!"] {
             let abbbc_lower = get_dir_entry_for("./test_data/simple", "abbbc");
@@ -1672,89 +1729,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn build_top_level_matcher_missing_args() {
-        for arg in &["-iname", "-name", "-type"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg], &mut config) {
-                assert_eq!(e.to_string(), format!("missing argument to `{arg}'"));
-            } else {
-                panic!("parsing argument lists that end in -not should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_or_without_expr1() {
-        for arg in &["-or", "-o"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg, "-true"], &mut config) {
-                assert!(e.to_string().contains("you have used a binary operator"));
-            } else {
-                panic!("parsing argument list that begins with -or should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_or_without_expr2() {
-        for arg in &["-or", "-o"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&["-true", arg], &mut config) {
-                assert!(e.to_string().contains("expected an expression"));
-            } else {
-                panic!("parsing argument list that ends with -or should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_and_without_expr1() {
-        // The operator is named as it was spelled, not normalised to `-a`.
-        for arg in ["-and", "-a"] {
-            let mut config = Config::default();
-
-            if let Err(e) = build_top_level_matcher(&[arg, "-true"], &mut config) {
-                assert_eq!(
-                    e.to_string(),
-                    format!(
-                        "invalid expression; you have used a binary operator \
-                         '{arg}' with nothing before it."
-                    )
-                );
-            } else {
-                panic!("parsing argument list that begins with {arg} should fail");
-            }
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_and_without_expr2() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "-a"], &mut config) {
-            assert!(e.to_string().contains("expected an expression"));
-        } else {
-            panic!("parsing argument list that ends with -or should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_operator_after_and() {
-        for second in ["-a", "-and", "-o", "-or", ","] {
-            let mut config = Config::default();
-
-            let result = build_top_level_matcher(&["-true", "-a", second, "-true"], &mut config);
-            match result {
-                Err(e) => assert_eq!(
-                    e.to_string(),
-                    nothing_before_operator_error(second).to_string()
-                ),
-                Ok(_) => panic!("{second} right after -a should fail"),
-            }
+    #[rstest::rstest]
+    #[case::missing_argument_iname(&["-iname"], "missing argument to `-iname'")]
+    #[case::missing_argument_name(&["-name"], "missing argument to `-name'")]
+    #[case::missing_argument_type(&["-type"], "missing argument to `-type'")]
+    #[case::starts_with_or(&["-or", "-true"], "invalid expression; you have used a binary operator '-or' with nothing before it.")]
+    #[case::starts_with_o(&["-o", "-true"], "invalid expression; you have used a binary operator '-o' with nothing before it.")]
+    #[case::starts_with_and(&["-and", "-true"], "invalid expression; you have used a binary operator '-and' with nothing before it.")]
+    #[case::starts_with_a(&["-a", "-true"], "invalid expression; you have used a binary operator '-a' with nothing before it.")]
+    #[case::starts_with_comma(&[",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    #[case::comma_after_o(&["-true", "-o", ",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    #[case::a_after_a(&["-true", "-a", "-a", "-true"], "invalid expression; you have used a binary operator '-a' with nothing before it.")]
+    #[case::and_after_a(&["-true", "-a", "-and", "-true"], "invalid expression; you have used a binary operator '-and' with nothing before it.")]
+    #[case::o_after_a(&["-true", "-a", "-o", "-true"], "invalid expression; you have used a binary operator '-o' with nothing before it.")]
+    #[case::or_after_a(&["-true", "-a", "-or", "-true"], "invalid expression; you have used a binary operator '-or' with nothing before it.")]
+    #[case::comma_after_a(&["-true", "-a", ",", "-true"], "invalid expression; you have used a binary operator ',' with nothing before it.")]
+    // An operator left dangling at the end names only itself; one cut off
+    // by a ')' names both, since the ')' is what ended the expression.
+    #[case::only_not(&["-not"], "expected an expression after '-not'")]
+    #[case::only_bang(&["!"], "expected an expression after '!'")]
+    #[case::ends_with_or(&["-true", "-or"], "expected an expression after '-or'")]
+    #[case::ends_with_o(&["-true", "-o"], "expected an expression after '-o'")]
+    #[case::ends_with_a(&["-true", "-a"], "expected an expression after '-a'")]
+    #[case::ends_with_comma(&["-true", ","], "expected an expression after ','")]
+    #[case::false_ends_with_comma(&["-false", ","], "expected an expression after ','")]
+    #[case::or_before_bracket(&["(", "-empty", "-or", ")"], "expected an expression between '-or' and ')'")]
+    #[case::bang_before_bracket(&["(", "!", ")", "-print"], "expected an expression between '!' and ')'")]
+    #[case::not_enough_brackets(&["-true", "("], "invalid expression; I was expecting to find a ')' somewhere but did not see one.")]
+    #[case::too_many_brackets(&["-type", "f", "(", "-name", "*.txt", ")", ")"], "you have too many ')'")]
+    #[case::empty_brackets(&["-true", "(", ")"], "invalid expression; empty parentheses are not allowed.")]
+    fn build_top_level_matcher_rejects_malformed_expression(
+        #[case] args: &[&str],
+        #[case] expected: &str,
+    ) {
+        match build_top_level_matcher(args, &mut Config::default()) {
+            Err(e) => assert_eq!(e.to_string(), expected),
+            Ok(_) => panic!("{args:?} should fail to parse"),
         }
     }
 
@@ -1852,84 +1862,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_list_without_expr1() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&[",", "-true"], &mut config) {
-            assert!(e.to_string().contains("you have used a binary operator"));
-        } else {
-            panic!("parsing argument list that begins with , should fail");
-        }
-
-        if let Err(e) = build_top_level_matcher(&["-true", "-o", ",", "-true"], &mut config) {
-            assert!(e.to_string().contains("you have used a binary operator"));
-        } else {
-            panic!("parsing argument list that contains '-o  ,' should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_list_without_expr2() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", ","], &mut config) {
-            assert!(e.to_string().contains("expected an expression"));
-        } else {
-            panic!("parsing argument list that ends with , should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_not_enough_brackets() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "("], &mut config) {
-            assert!(e.to_string().contains("I was expecting to find a ')'"));
-        } else {
-            panic!("parsing argument list with not enough closing brackets should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_too_many_brackets() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(
-            &["-type", "f", "(", "-name", "*.txt", ")", ")"],
-            &mut config,
-        ) {
-            assert_eq!(e.to_string(), "you have too many ')'");
-        } else {
-            panic!("parsing argument list with too many closing brackets should fail");
-        }
-    }
-
-    #[test]
-    fn build_top_level_matcher_operator_without_operand() {
-        // An operator left dangling at the end names only itself; one cut off
-        // by a ')' names both, since the ')' is what ended the expression.
-        let cases: [(&[&str], &str); 4] = [
-            (&["-false", ","], "expected an expression after ','"),
-            (&["-not"], "expected an expression after '-not'"),
-            (
-                &["(", "-empty", "-or", ")"],
-                "expected an expression between '-or' and ')'",
-            ),
-            (
-                &["(", "!", ")", "-print"],
-                "expected an expression between '!' and ')'",
-            ),
-        ];
-        for (args, expected) in cases {
-            let mut config = Config::default();
-            match build_top_level_matcher(args, &mut config) {
-                Err(e) => assert_eq!(e.to_string(), expected),
-                Ok(_) => panic!("{args:?} should fail to parse"),
-            }
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_can_use_bracket_as_arg() {
         let mut config = Config::default();
         // make sure that if we use a bracket as an argument (e.g. to -name)
@@ -1979,17 +1911,6 @@ mod tests {
     }
 
     #[test]
-    fn build_top_level_matcher_expression_empty_parentheses() {
-        let mut config = Config::default();
-
-        if let Err(e) = build_top_level_matcher(&["-true", "(", ")"], &mut config) {
-            assert!(e.to_string().contains("empty parentheses are not allowed"));
-        } else {
-            panic!("parsing argument list with empty parentheses in an expression should fail");
-        }
-    }
-
-    #[test]
     fn build_top_level_matcher_follow_config() {
         let mut config = Config::default();
 
@@ -1998,140 +1919,53 @@ mod tests {
         assert_eq!(config.follow, Follow::Always);
     }
 
-    #[test]
-    fn comparable_value_matches() {
-        assert!(
-            !ComparableValue::LessThan(0).matches(0),
-            "0 should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).matches(0),
-            "0 should be less than max_value"
-        );
-        assert!(
-            !ComparableValue::LessThan(0).matches(u64::MAX),
-            "max_value should not be less than 0"
-        );
-        assert!(
-            !ComparableValue::LessThan(u64::MAX).matches(u64::MAX),
-            "max_value should not be less than max_value"
-        );
-
-        assert!(
-            ComparableValue::EqualTo(0).matches(0),
-            "0 should be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).matches(0),
-            "0 should not be equal to max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).matches(u64::MAX),
-            "max_value should not be equal to 0"
-        );
-        assert!(
-            ComparableValue::EqualTo(u64::MAX).matches(u64::MAX),
-            "max_value should be equal to max_value"
-        );
-
-        assert!(
-            !ComparableValue::MoreThan(0).matches(0),
-            "0 should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).matches(0),
-            "0 should not be more than max_value"
-        );
-        assert!(
-            ComparableValue::MoreThan(0).matches(u64::MAX),
-            "max_value should be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).matches(u64::MAX),
-            "max_value should not be more than max_value"
-        );
+    #[rstest::rstest]
+    #[case(ComparableValue::LessThan(0), 0, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), 0, true)]
+    #[case(ComparableValue::LessThan(0), u64::MAX, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), u64::MAX, false)]
+    #[case(ComparableValue::EqualTo(0), 0, true)]
+    #[case(ComparableValue::EqualTo(u64::MAX), 0, false)]
+    #[case(ComparableValue::EqualTo(0), u64::MAX, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), u64::MAX, true)]
+    #[case(ComparableValue::MoreThan(0), 0, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), 0, false)]
+    #[case(ComparableValue::MoreThan(0), u64::MAX, true)]
+    #[case(ComparableValue::MoreThan(u64::MAX), u64::MAX, false)]
+    fn comparable_value_matches(
+        #[case] comparable: ComparableValue,
+        #[case] value: u64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(comparable.matches(value), expected);
     }
 
-    #[test]
-    fn comparable_value_imatches() {
-        assert!(
-            !ComparableValue::LessThan(0).imatches(0),
-            "0 should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(0),
-            "0 should be less than max_value"
-        );
-        assert!(
-            !ComparableValue::LessThan(0).imatches(i64::MAX),
-            "max_value should not be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(i64::MAX),
-            "max_value should be less than max_value"
-        );
-        assert!(
-            ComparableValue::LessThan(0).imatches(i64::MIN),
-            "min_value should be less than 0"
-        );
-        assert!(
-            ComparableValue::LessThan(u64::MAX).imatches(i64::MIN),
-            "min_value should be less than max_value"
-        );
-
-        assert!(
-            ComparableValue::EqualTo(0).imatches(0),
-            "0 should be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(0),
-            "0 should not be equal to max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).imatches(i64::MAX),
-            "max_value should not be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(i64::MAX),
-            "max_value should not be equal to i64::max_value"
-        );
-        assert!(
-            ComparableValue::EqualTo(i64::MAX as u64).imatches(i64::MAX),
-            "i64::max_value should be equal to i64::max_value"
-        );
-        assert!(
-            !ComparableValue::EqualTo(0).imatches(i64::MIN),
-            "min_value should not be equal to 0"
-        );
-        assert!(
-            !ComparableValue::EqualTo(u64::MAX).imatches(i64::MIN),
-            "min_value should not be equal to max_value"
-        );
-
-        assert!(
-            !ComparableValue::MoreThan(0).imatches(0),
-            "0 should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(0),
-            "0 should not be more than max_value"
-        );
-        assert!(
-            ComparableValue::MoreThan(0).imatches(i64::MAX),
-            "max_value should be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(i64::MAX),
-            "max_value should not be more than max_value"
-        );
-        assert!(
-            !ComparableValue::MoreThan(0).imatches(i64::MIN),
-            "min_value should not be more than 0"
-        );
-        assert!(
-            !ComparableValue::MoreThan(u64::MAX).imatches(i64::MIN),
-            "min_value should not be more than max_value"
-        );
+    #[rstest::rstest]
+    #[case(ComparableValue::LessThan(0), 0, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), 0, true)]
+    #[case(ComparableValue::LessThan(0), i64::MAX, false)]
+    #[case(ComparableValue::LessThan(u64::MAX), i64::MAX, true)]
+    #[case(ComparableValue::LessThan(0), i64::MIN, true)]
+    #[case(ComparableValue::LessThan(u64::MAX), i64::MIN, true)]
+    #[case(ComparableValue::EqualTo(0), 0, true)]
+    #[case(ComparableValue::EqualTo(u64::MAX), 0, false)]
+    #[case(ComparableValue::EqualTo(0), i64::MAX, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), i64::MAX, false)]
+    #[case(ComparableValue::EqualTo(i64::MAX as u64), i64::MAX, true)]
+    #[case(ComparableValue::EqualTo(0), i64::MIN, false)]
+    #[case(ComparableValue::EqualTo(u64::MAX), i64::MIN, false)]
+    #[case(ComparableValue::MoreThan(0), 0, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), 0, false)]
+    #[case(ComparableValue::MoreThan(0), i64::MAX, true)]
+    #[case(ComparableValue::MoreThan(u64::MAX), i64::MAX, false)]
+    #[case(ComparableValue::MoreThan(0), i64::MIN, false)]
+    #[case(ComparableValue::MoreThan(u64::MAX), i64::MIN, false)]
+    fn comparable_value_imatches(
+        #[case] comparable: ComparableValue,
+        #[case] value: i64,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(comparable.imatches(value), expected);
     }
 
     #[test]
@@ -2675,21 +2509,39 @@ mod tests {
     fn get_or_create_file_test() {
         use std::fs;
 
+        let mut output_files = HashMap::new();
+
         // remove file if hard link file exist.
         // But you can't delete a file that doesn't exist,
         // so ignore the error returned here.
         let _ = fs::remove_file("test_data/get_or_create_file_test");
 
         // test create file
-        let file = get_or_create_file("test_data/get_or_create_file_test");
-        assert!(file.is_ok());
+        let mut first = get_or_create_file("test_data/get_or_create_file_test", &mut output_files)
+            .unwrap()
+            .unwrap();
+        let mut second = get_or_create_file(
+            "test_data/../test_data/get_or_create_file_test",
+            &mut output_files,
+        )
+        .unwrap()
+        .unwrap();
 
-        let file = get_or_create_file("test_data/get_or_create_file_test");
-        assert!(file.is_ok());
+        // Both handles move the same cursor.
+        first.write_all(b"one ").unwrap();
+        second.write_all(b"two ").unwrap();
+        first.write_all(b"three").unwrap();
+        assert_eq!(
+            fs::read("test_data/get_or_create_file_test").unwrap(),
+            b"one two three"
+        );
 
         // A missing parent directory makes the creation fail even for root,
         // who could otherwise create (and truncate) any file.
-        let result = get_or_create_file("test_data/no_such_dir/get_or_create_file_test");
+        let result = get_or_create_file(
+            "test_data/no_such_dir/get_or_create_file_test",
+            &mut output_files,
+        );
         assert!(result.is_err());
 
         let _ = fs::remove_file("test_data/get_or_create_file_test");

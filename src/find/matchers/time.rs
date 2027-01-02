@@ -6,7 +6,6 @@
 
 use std::error::Error;
 use std::fs::{self, Metadata};
-use std::io::{stderr, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -63,16 +62,14 @@ impl NewerMatcher {
 }
 
 impl Matcher for NewerMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting modification time for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -151,18 +148,16 @@ impl NewerOptionMatcher {
 }
 
 impl Matcher for NewerOptionMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} and {:?} time for {}: {}",
                     self.x_option,
                     self.y_option,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -206,17 +201,15 @@ impl NewerTimeMatcher {
 }
 
 impl Matcher for NewerTimeMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.newer_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -296,14 +289,12 @@ impl Matcher for FileTimeMatcher {
         let start_time = get_time(matcher_io, self.today_start);
         match self.matches_impl(file_info, start_time) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.file_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -380,19 +371,31 @@ pub struct FileAgeRangeMatcher {
     today_start: bool,
 }
 
+/// The next midnight in local time, from which GNU find counts minutes with -daystart.
+/// Like GNU find, this ignores a change of the clocks later today.
+fn end_of_today(now: SystemTime) -> SystemTime {
+    jiff::Timestamp::try_from(now).map_or(now, |ts| {
+        let local = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
+        let since_midnight = local.time().duration_since(jiff::civil::Time::midnight());
+        now + Duration::from_secs(SECONDS_PER_DAY as u64) - since_midnight.unsigned_abs()
+    })
+}
+
 impl Matcher for FileAgeRangeMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        let start_time = get_time(matcher_io, self.today_start);
+        let start_time = if self.today_start {
+            end_of_today(matcher_io.now())
+        } else {
+            matcher_io.now()
+        };
         match self.matches_impl(file_info, start_time) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting {:?} time for {}: {}",
                     self.file_time_type,
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -436,16 +439,14 @@ pub struct UsedMatcher {
 }
 
 impl Matcher for UsedMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         match self.matches_impl(file_info) {
             Err(e) => {
-                writeln!(
-                    &mut stderr(),
+                matcher_io.report(format_args!(
                     "Error getting access and change times for {}: {}",
                     file_info.path().to_string_lossy(),
                     e
-                )
-                .unwrap();
+                ));
                 false
             }
             Ok(t) => t,
@@ -492,6 +493,7 @@ mod tests {
     use std::fs;
     use std::fs::{File, OpenOptions};
     use std::io::Read;
+    use std::io::Write;
     use std::thread;
     use std::time::Duration;
     use tempfile::Builder;
@@ -1036,7 +1038,7 @@ mod tests {
             FileTimeType::Modified,
         ] {
             let more_matcher =
-                FileAgeRangeMatcher::new(*time_type, ComparableValue::MoreThan(1), true);
+                FileAgeRangeMatcher::new(*time_type, ComparableValue::MoreThan(1), false);
             assert!(
                 !more_matcher.matches(&new_file, &mut FakeDependencies::new().new_matcher_io()),
                 "{}",
@@ -1064,7 +1066,7 @@ mod tests {
             FileTimeType::Modified,
         ] {
             let less_matcher =
-                FileAgeRangeMatcher::new(*time_type, ComparableValue::LessThan(1), true);
+                FileAgeRangeMatcher::new(*time_type, ComparableValue::LessThan(1), false);
             assert!(
                 less_matcher.matches(&new_file, &mut FakeDependencies::new().new_matcher_io()),
                 "{}",
@@ -1082,7 +1084,7 @@ mod tests {
         // catch file error
         let _ = fs::remove_file(&*new_file.path().to_string_lossy());
         let matcher =
-            FileAgeRangeMatcher::new(FileTimeType::Modified, ComparableValue::MoreThan(1), true);
+            FileAgeRangeMatcher::new(FileTimeType::Modified, ComparableValue::MoreThan(1), false);
         assert!(
             !matcher.matches(&new_file, &mut FakeDependencies::new().new_matcher_io()),
             "The correct situation is that the file reading here cannot be successful."
