@@ -870,3 +870,39 @@ fn test_updatedb_repeated_path() {
         .success()
         .stdout(format!("{}\n", after.display()));
 }
+
+#[test]
+#[cfg(unix)]
+fn test_locate_regex_digit_class_matches_only_ascii_digits() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let ascii = dir.path().join("5");
+    let arabic = dir.path().join("\u{0661}");
+    let fullwidth = dir.path().join("\u{ff17}");
+    std::fs::write(&ascii, b"").unwrap();
+    std::fs::write(&arabic, b"").unwrap();
+    std::fs::write(&fullwidth, b"").unwrap();
+    let db = dir.path().join("db");
+
+    Command::cargo_bin("updatedb")
+        .expect("couldn't find updatedb binary")
+        .args([
+            format!("--localpaths={}", dir.path().display()),
+            format!("--output={}", db.display()),
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .env("LC_ALL", "en_US.UTF-8")
+        .args([
+            "--regex".to_string(),
+            "--regextype".to_string(),
+            "posix-extended".to_string(),
+            format!("{}/[[:digit:]]", dir.path().display()),
+            format!("--database={}", db.display()),
+        ])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", ascii.display()));
+}

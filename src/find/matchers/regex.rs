@@ -107,6 +107,9 @@ impl RegexType {
         } else {
             (pattern.into(), RegexOptions::REGEX_OPTION_NONE)
         };
+        // ONIG_OPTION_DIGIT_IS_ASCII (1 << 17) restricts POSIX [:digit:] to ASCII 0-9 while
+        // preserving bracket-expression syntax diagnostics and Unicode handling for other classes.
+        let options = options | RegexOptions::from_bits_retain(1 << 17);
         let syntax = self.syntax();
         let regex = match encoding {
             UEncoding::Utf8 => Regex::with_options(&pattern, options, &syntax),
@@ -294,5 +297,55 @@ mod tests {
         .unwrap();
         let deps = FakeDependencies::new();
         assert!(!matcher.matches(&abbbc, &mut deps.new_matcher_io()));
+    }
+
+    #[test]
+    fn regex_digit_class_is_ascii_only() {
+        for regex_type in RegexType::VALUES {
+            for ignore_case in [false, true] {
+                let re = regex_type
+                    .compile("[[:digit:]]", ignore_case, UEncoding::Utf8)
+                    .unwrap();
+                for ascii in ["0", "5", "9"] {
+                    assert!(re.is_match(ascii), "{regex_type} {ignore_case} {ascii}");
+                }
+                for non_ascii in ["\u{0661}", "\u{0667}", "\u{0967}", "\u{ff17}", "a"] {
+                    assert!(
+                        !re.is_match(non_ascii),
+                        "{regex_type} {ignore_case} {non_ascii:?}"
+                    );
+                }
+                let neg = regex_type
+                    .compile("[^[:digit:]]", ignore_case, UEncoding::Utf8)
+                    .unwrap();
+                assert!(!neg.is_match("5"), "{regex_type} {ignore_case}");
+                assert!(neg.is_match("\u{0661}"), "{regex_type} {ignore_case}");
+                assert!(neg.is_match("\u{ff17}"), "{regex_type} {ignore_case}");
+
+                let internal_neg = regex_type
+                    .compile("[[:^digit:]]", ignore_case, UEncoding::Utf8)
+                    .unwrap();
+                assert!(!internal_neg.is_match("5"), "{regex_type} {ignore_case}");
+                assert!(
+                    internal_neg.is_match("\u{0661}"),
+                    "{regex_type} {ignore_case}"
+                );
+
+                let alpha = regex_type
+                    .compile("[[:alpha:]]", ignore_case, UEncoding::Utf8)
+                    .unwrap();
+                assert!(alpha.is_match("é"), "{regex_type} {ignore_case}");
+            }
+        }
+
+        // Invalid ranges adjacent to [:digit:] must remain rejected in ERE.
+        for bad in ["[[:digit:]-z]", "[!-[:digit:]]"] {
+            assert!(
+                RegexType::PosixExtended
+                    .compile(bad, false, UEncoding::Utf8)
+                    .is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 }
