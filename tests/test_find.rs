@@ -886,6 +886,31 @@ fn execdir_root_failure_survives_quit() {
         .no_output();
 }
 
+#[test]
+#[cfg(unix)]
+fn execdir_permission_failure_sets_find_exit_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new()
+        .prefix("execdir_permission_")
+        .tempdir()
+        .unwrap();
+    let blocked = temp_dir.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    File::create(blocked.join("file")).unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o444)).unwrap();
+
+    for terminator in [";", "+"] {
+        let result = ucmd()
+            .arg(temp_dir.path())
+            .args(&["-name", "file", "-execdir", "echo", "ran", "{}", terminator])
+            .fails_with_code(1);
+        result.no_stdout().stderr_contains("cannot enter directory");
+    }
+
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// -execdir/-okdir chdir into the directory being scanned, so a relative $PATH
 /// entry would resolve there; GNU find refuses to run at all.
 #[cfg(unix)]
