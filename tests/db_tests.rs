@@ -398,6 +398,35 @@ fn test_locate_invalid_regex() {
 }
 
 #[test]
+fn test_locate_regex_backtracking_limit_does_not_panic() {
+    // The first entry makes Oniguruma hit its retry limit; it must be
+    // treated as no match instead of panicking, and the matching entry
+    // after it must still be found.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let bad = format!("/x/backup-{}{}", "-".repeat(186), ".".repeat(62));
+    let good = "/x/backup-1-2-3-4.tar.gz";
+    let mut contents = b"\0LOCATE02\0\0".to_vec();
+    for path in [&bad, good] {
+        contents.extend_from_slice(path.as_bytes());
+        contents.extend_from_slice(b"\0\0");
+    }
+    contents.pop();
+    std::fs::write(&db, contents).unwrap();
+    let output = Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args([
+            r"backup-.*-.*-.*-.*\.tar\.gz$",
+            "--regex",
+            &format!("--database={}", db.display()),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{good}\n"));
+}
+
+#[test]
 fn test_updatedb() {
     let tmp = tempfile::tempdir().unwrap();
     Command::cargo_bin("updatedb")

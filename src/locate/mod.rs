@@ -14,7 +14,7 @@ use std::{
 
 use clap::{self, crate_version, value_parser, Arg, ArgAction, ArgMatches, Command, Id};
 use itertools::Itertools;
-use onig::Regex;
+use onig::{MatchParam, Regex, SearchOptions};
 use thiserror::Error;
 use uucore::error::{ClapErrorWrapper, UClapError, UError, UResult};
 use uucore::i18n::UEncoding;
@@ -202,7 +202,7 @@ impl Patterns {
                 let entry = fold_case(entry, *ignore_case);
                 patterns.iter().any(|s| entry.contains(s.as_str()))
             }
-            Self::Regex(v) => v.iter().any(|r| r.find(entry).is_some()),
+            Self::Regex(v) => v.iter().any(|r| regex_matches(r, entry)),
         }
     }
 
@@ -223,9 +223,26 @@ impl Patterns {
                 let entry = fold_case(entry, *ignore_case);
                 patterns.iter().all(|s| entry.contains(s.as_str()))
             }
-            Self::Regex(v) => v.iter().all(|r| r.find(entry).is_some()),
+            Self::Regex(v) => v.iter().all(|r| regex_matches(r, entry)),
         }
     }
+}
+
+fn regex_matches(regex: &Regex, entry: &str) -> bool {
+    // `Regex::find` panics when Oniguruma gives up, e.g. after too much
+    // backtracking. Treat such an error as no match for this entry so the
+    // remaining entries are still searched.
+    matches!(
+        regex.search_with_param(
+            entry,
+            0,
+            entry.len(),
+            SearchOptions::SEARCH_OPTION_NONE,
+            None,
+            MatchParam::default(),
+        ),
+        Ok(Some(_))
+    )
 }
 
 fn fold_case(entry: &str, ignore_case: bool) -> Cow<'_, str> {
