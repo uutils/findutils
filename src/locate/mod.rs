@@ -184,7 +184,7 @@ enum Patterns {
 impl Patterns {
     fn string(patterns: Vec<String>, ignore_case: bool) -> Self {
         let patterns = if ignore_case {
-            patterns.iter().map(|s| s.to_lowercase()).collect()
+            patterns.iter().map(|s| lowercase_chars(s)).collect()
         } else {
             patterns
         };
@@ -229,6 +229,16 @@ impl Patterns {
     }
 }
 
+/// Lowercases each character individually rather than with `str::to_lowercase`,
+/// whose context-dependent final sigma (`Σ` -> `ς`) can fold the same letter
+/// differently in a pattern and in a path.
+fn lowercase_chars(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    s.chars().flat_map(char::to_lowercase).collect()
+}
+
 fn regex_matches(regex: &Regex, entry: &str) -> bool {
     // `Regex::find` panics when Oniguruma gives up, e.g. after too much
     // backtracking. Treat such an error as no match for this entry so the
@@ -248,7 +258,7 @@ fn regex_matches(regex: &Regex, entry: &str) -> bool {
 
 fn fold_case(entry: &str, ignore_case: bool) -> Cow<'_, str> {
     if ignore_case {
-        Cow::Owned(entry.to_lowercase())
+        Cow::Owned(lowercase_chars(entry))
     } else {
         Cow::Borrowed(entry)
     }

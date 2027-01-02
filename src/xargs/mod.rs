@@ -2636,8 +2636,8 @@ mod tests {
     fn test_running_commands_retries_once_another_command_ends() {
         let running = &RunningCommands::default();
         let (started, first_started) = mpsc::channel();
-        let (end_first, first_ends) = mpsc::channel::<()>();
         std::thread::scope(|scope| {
+            let (end_first, first_ends) = mpsc::channel::<()>();
             let first = scope.spawn(move || {
                 running.run(
                     || {
@@ -2655,7 +2655,6 @@ mod tests {
                     || {
                         attempts += 1;
                         if attempts == 1 {
-                            end_first.send(()).unwrap();
                             Err(out_of_processes())
                         } else {
                             Ok(())
@@ -2664,6 +2663,12 @@ mod tests {
                     Ok,
                 )
             });
+            // Keep the first command alive until the second is waiting for a retry.
+            while running.lock().waiting == 0 {
+                assert!(!second.is_finished(), "second command never waited");
+                std::thread::yield_now();
+            }
+            end_first.send(()).unwrap();
             assert!(first.join().unwrap().is_ok());
             assert!(second.join().unwrap().is_ok());
         });

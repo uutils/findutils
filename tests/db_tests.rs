@@ -841,6 +841,38 @@ fn test_locate_limit_statistics_reports_every_database() {
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
 
+#[test]
+fn test_locate_ignore_case_final_sigma() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::write(&db, "\0LOCATE02\0\0/gr/ΟΔΟΣ.txt\0".as_bytes()).unwrap();
+    let db_flag = format!("--database={}", db.display());
+
+    // str::to_lowercase turns a word-final Σ into ς while turning Σ before `.txt` into σ;
+    // lowercasing per character avoids this context-dependent mismatch.
+    for args in [
+        &["-i", "ΟΔΟΣ"][..],
+        &["-i", "οδοσ"],
+        &["-i", "--all", "ΟΔΟΣ", "TXT"],
+    ] {
+        Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .args(args)
+            .arg(&db_flag)
+            .assert()
+            .success()
+            .stdout("/gr/ΟΔΟΣ.txt\n");
+    }
+
+    // Without -i the same lowercase pattern must still be case-sensitive.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["οδοσ", &db_flag])
+        .assert()
+        .failure()
+        .stdout("");
+}
+
 // a path that find prints twice in a row must not hide the entries that follow it
 #[test]
 fn test_updatedb_repeated_path() {
