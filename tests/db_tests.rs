@@ -37,6 +37,24 @@ fn test_locate_closed_output_is_silent() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn test_locate_reports_other_write_errors() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::cargo_bin("locate")
+        .unwrap()
+        .args(["test_data", DB_FLAG])
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("No space left on device"), "{stderr}");
+}
+
+#[test]
 fn test_locate_match() {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
