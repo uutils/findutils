@@ -5297,3 +5297,24 @@ fn find_accepts_time_zone_name_in_tz(#[case] tz: &str) {
         .succeeds()
         .stdout_only("21\n");
 }
+
+#[test]
+#[cfg(unix)]
+fn find_regex_digit_class_matches_only_ascii_digits() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    File::create(temp_dir.path().join("5")).unwrap();
+    File::create(temp_dir.path().join("\u{0661}")).unwrap(); // ARABIC-INDIC DIGIT ONE
+    File::create(temp_dir.path().join("\u{ff17}")).unwrap(); // FULLWIDTH DIGIT SEVEN
+
+    for flag in ["-regex", "-iregex"] {
+        let output = ucmd()
+            .current_dir(temp_dir.path())
+            .env("LC_ALL", "en_US.UTF-8")
+            .args(&[".", "-regextype", "posix-extended", flag, "./[[:digit:]]"])
+            .succeeds()
+            .no_stderr()
+            .stdout_str()
+            .to_owned();
+        assert_eq!(output, "./5\n", "flag={flag}");
+    }
+}
