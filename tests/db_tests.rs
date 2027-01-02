@@ -726,9 +726,12 @@ fn test_locate_follow_and_nofollow_long_options() {
     let symlink_res = std::os::unix::fs::symlink(dir.path().join("missing"), &link);
     #[cfg(windows)]
     let symlink_res = std::os::windows::fs::symlink_file(dir.path().join("missing"), &link);
-    if symlink_res.is_err() {
+    #[cfg(windows)]
+    if matches!(&symlink_res, Err(e) if e.raw_os_error() == Some(1314)) {
+        // Windows may require SeCreateSymbolicLinkPrivilege.
         return;
     }
+    symlink_res.unwrap();
 
     let db = dir.path().join("db");
     let mut contents = b"\0LOCATE02\0\0".to_vec();
