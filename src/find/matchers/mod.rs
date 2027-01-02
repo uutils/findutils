@@ -877,13 +877,13 @@ fn is_warnable_global_option(predicate: Predicate) -> bool {
 fn warn_if_global_option_follows_test(predicate: Predicate, argument: &str, config: &Config) {
     if config.warnings_enabled && is_warnable_global_option(predicate) {
         if let Some(previous) = &config.last_non_option {
-            eprintln!(
+            crate::find::warn(format_args!(
                 "{}: warning: you have specified the global option {argument} after the argument \
                  {previous}, but global options are not positional, i.e., {argument} \
                  affects tests specified before it as well as those specified after it.  Please \
                  specify global options before other arguments.",
                 super::program_name()
-            );
+            ));
         }
     }
 }
@@ -924,10 +924,10 @@ fn build_matcher_tree(
         let predicate = lookup_predicate(args[i]);
         let argument = args[i];
         if matches!(argument, "-(" | "-)" | "-!" | "-,") {
-            eprintln!(
+            crate::find::warn(format_args!(
                 "{}: warning: operator '{argument}' (with leading dash '-') will no longer be accepted in future findutils releases!",
                 super::program_name()
-            );
+            ));
         }
         warn_if_global_option_follows_test(predicate, argument, config);
         let starts_expression = !seen_expression_token;

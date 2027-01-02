@@ -24,6 +24,17 @@ use uucore::error::strip_errno;
 use uucore::fs::FileInformation;
 use walkdir::cursor::Cursor;
 
+thread_local! {
+    // Parsers can warn without access to the traversal's MatcherIO.
+    static WARNING_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn warn(message: std::fmt::Arguments<'_>) {
+    if writeln!(stderr(), "{message}").is_err() {
+        WARNING_FAILED.set(true);
+    }
+}
+
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
     same_file_system: bool,
@@ -165,8 +176,12 @@ impl Dependencies for StandardDependencies {
 
     fn confirm(&self, prompt: &str) -> bool {
         // POSIX requires the prompt on stderr.
-        eprint!("{}", prompt);
-        let _ = stderr().flush();
+        let mut err = stderr();
+        if write!(err, "{prompt}").and_then(|()| err.flush()).is_err() {
+            // Nobody saw the question, so don't take an answer to it.
+            WARNING_FAILED.set(true);
+            return false;
+        }
 
         // self.tty is Some when stdin was a terminal at startup: read from the
         // controlling terminal so responses come from the keyboard even when
@@ -249,12 +264,12 @@ impl Iterator for Files0Paths {
             }
             if buffer.is_empty() {
                 // Skip it so as to avoid a file not found error.
-                eprintln!(
+                warn(format_args!(
                     "{}: '{}':{}: invalid zero-length file name",
                     program_name(),
                     self.source,
                     self.position
-                );
+                ));
                 self.skipped_empty = true;
                 continue;
             }
@@ -333,10 +348,10 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                     if flag == "help" {
                         config.debug_help_requested = true;
                     } else if !DEBUG_FLAGS.iter().any(|(name, _)| *name == flag) {
-                        eprintln!(
+                        warn(format_args!(
                             "{}: Ignoring unrecognised debug flag '{flag}'",
                             program_name()
-                        );
+                        ));
                     }
                 }
                 i += 1;
@@ -918,8 +933,11 @@ pub fn program_name() -> &'static str {
 /// with the exit code. Note that the first string in args is expected to be
 /// the name of the executable.
 pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
-    match do_find(&args[1..], deps) {
-        Ok(ret) => ret,
+    let result = do_find(&args[1..], deps);
+    // Always reset it, for the next call on this thread.
+    let warning_failed = WARNING_FAILED.take();
+    match result {
+        Ok(ret) => ret.max(i32::from(warning_failed)),
         Err(e) => {
             // This error is the one to report, not a failure to write.
             let _ = deps.get_output().borrow_mut().flush();
@@ -932,7 +950,7 @@ pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
                     .is_some_and(|parse_error| parse_error.render(args));
             // The report heads itself with the same line.
             if !rendered {
-                writeln!(&mut stderr(), "{}: {e}", program_name()).unwrap();
+                let _ = writeln!(&mut stderr(), "{}: {e}", program_name());
             }
             1
         }

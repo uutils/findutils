@@ -5,6 +5,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::ffi::OsString;
+use std::io::{stderr, Write};
 
 /// Collect the process arguments as UTF-8 strings.
 ///
@@ -24,7 +25,8 @@ fn main() {
     let args = match collect_utf8_args(std::env::args_os()) {
         Ok(args) => args,
         Err(invalid) => {
-            eprintln!(
+            let _ = writeln!(
+                stderr(),
                 "{}: invalid (non-UTF-8) argument: {}",
                 findutils::find::program_name(),
                 invalid.to_string_lossy()

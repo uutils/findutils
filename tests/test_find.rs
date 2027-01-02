@@ -3825,6 +3825,45 @@ fn find_ls_uses_local_time() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_argument_diagnostics_with_closed_stderr() {
+    for (args, expected) in [
+        (&[".", "-maxdepth", "0", "-printf", "%q"][..], "%q"),
+        // A failed warning must preserve escaped output on both sides.
+        (
+            &[".", "-maxdepth", "0", "-printf", r"\a\b\q\f\r\v"][..],
+            "\x07\x08\\q\x0c\r\x0b",
+        ),
+        (&["-unknown"][..], ""),
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        ucmd()
+            .args(args)
+            .set_stderr(writer)
+            .fails_with_code(1)
+            .stdout_is(expected);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn find_ok_prompt_with_closed_stderr() {
+    for action in ["-ok", "-okdir"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        // Nobody saw the prompt, so the "y" must not run the command.
+        ucmd()
+            .args(&[".", "-maxdepth", "0", action, "echo", "ran", ";"])
+            .pipe_in("y\n")
+            .ignore_stdin_write_error()
+            .set_stderr(writer)
+            .fails_with_code(1)
+            .no_stdout();
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn find_reports_stdout_write_error_once() {
     for actions in [
