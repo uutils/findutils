@@ -65,6 +65,15 @@ impl TimeFormat {
             Self::Strftime(format) => {
                 let zoned = jiff::Timestamp::try_from(time)?
                     .to_zoned_datetime(jiff::tz::TimeZone::system());
+                // jiff's %z appends the offset's seconds (e.g. local mean
+                // time); GNU find drops them but keeps the sign.
+                if format == "%z" {
+                    let offset = zoned.offset().seconds();
+                    let sign = if offset < 0 { '-' } else { '+' };
+                    let minutes = offset.unsigned_abs() / 60;
+                    let (hours, minutes) = (minutes / 60, minutes % 60);
+                    return Ok(format!("{sign}{hours:02}{minutes:02}").into());
+                }
                 let config = jiff::fmt::strtime::Config::new()
                     .custom(jiff::fmt::strtime::PosixCustom::new());
                 jiff::fmt::strtime::BrokenDownTime::from(&zoned)

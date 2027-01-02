@@ -2023,6 +2023,24 @@ fn find_printf_time_plus_fixed_width_fraction() {
     }
 }
 
+// GNU find prints %z without the offset's seconds, but keeps its sign.
+#[rstest::rstest]
+// A POSIX TZ string counts west of Greenwich, so its sign is inverted.
+#[case::local_mean_time("XXX-0:09:21", "+0009")]
+#[case::negative("XXX4:30:15", "-0430")]
+#[case::seconds_only("XXX-0:00:59", "+0000")]
+#[case::negative_seconds_only("XXX0:00:59", "-0000")]
+#[case::whole_minutes("XXX-5:30", "+0530")]
+#[cfg(unix)] // TZ only reliably selects the local time on unix
+fn find_printf_utc_offset_without_seconds(#[case] tz: &str, #[case] offset: &str) {
+    ucmd()
+        .env("TZ", tz)
+        .args(&["./test_data/simple", "-maxdepth", "0"])
+        .args(&["-printf", "%Az %Cz %Tz\n"])
+        .succeeds()
+        .stdout_only(format!("{offset} {offset} {offset}\n"));
+}
+
 #[test]
 #[cfg(unix)]
 fn find_printf_epoch_times_before_1970() {
