@@ -489,6 +489,13 @@ fn convert_arg_to_comparable_value_and_suffix(
     )))
 }
 
+/// Parses the numeric ID of `-user` and `-group`. Leading blanks are accepted,
+/// with `\x0b` added as `is_ascii_whitespace` does not include it.
+fn parse_numeric_id(value: &str) -> Option<u32> {
+    let trimmed = value.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    trimmed.parse::<u32>().ok()
+}
+
 /// Parses the argument of `-inum`, `-links`, `-uid` and `-gid`.
 ///
 /// GNU find reads these like the number of `-size`, but without a suffix. The
@@ -1300,7 +1307,7 @@ fn build_matcher_tree(
 
                 i += 1;
                 let matcher = UserMatcher::from_user_name(user)
-                    .or_else(|| Some(UserMatcher::from_uid(user.parse::<u32>().ok()?)))
+                    .or_else(|| Some(UserMatcher::from_uid(parse_numeric_id(user)?)))
                     .ok_or_else(|| {
                         format!("invalid user name or UID argument to -user: '{user}'")
                     })?;
@@ -1331,7 +1338,7 @@ fn build_matcher_tree(
 
                 i += 1;
                 let matcher = GroupMatcher::from_group_name(group)
-                    .or_else(|| Some(GroupMatcher::from_gid(group.parse::<u32>().ok()?)))
+                    .or_else(|| Some(GroupMatcher::from_gid(parse_numeric_id(group)?)))
                     .ok_or_else(|| {
                         format!("invalid group name or GID argument to -group: '{group}'")
                     })?;
@@ -2545,5 +2552,25 @@ mod tests {
         assert!(result.is_err());
 
         let _ = fs::remove_file("test_data/get_or_create_file_test");
+    }
+
+    #[test]
+    fn parse_numeric_id_accepts_leading_blanks() {
+        assert_eq!(parse_numeric_id("0"), Some(0));
+        assert_eq!(parse_numeric_id(" 0"), Some(0));
+        assert_eq!(parse_numeric_id("  \t\n\x0b\x0c\r42"), Some(42));
+        assert_eq!(parse_numeric_id(" 0 "), None);
+        assert_eq!(parse_numeric_id(" "), None);
+        assert_eq!(parse_numeric_id(""), None);
+        assert_eq!(parse_numeric_id(" -1"), None);
+        assert_eq!(parse_numeric_id("-1"), None);
+        assert_eq!(parse_numeric_id(" 4294967296"), None);
+        assert_eq!(parse_numeric_id(" 12abc"), None);
+
+        let mut config = Config::default();
+        assert!(build_top_level_matcher(&["-user", " 0"], &mut config).is_ok());
+        assert!(build_top_level_matcher(&["-group", "\t0"], &mut config).is_ok());
+        assert!(build_top_level_matcher(&["-user", " 0 "], &mut config).is_err());
+        assert!(build_top_level_matcher(&["-group", " 0 "], &mut config).is_err());
     }
 }

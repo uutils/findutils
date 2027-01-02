@@ -2730,6 +2730,47 @@ fn find_with_user_predicate() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_with_user_and_group_numeric_id_leading_blanks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp_dir = Builder::new().prefix("find_user_group_").tempdir().unwrap();
+    let file_path = temp_dir.path().join("file");
+    File::create(&file_path).unwrap();
+    let meta = file_path.metadata().unwrap();
+    let uid = meta.uid();
+    let gid = meta.gid();
+    let file_str = file_path.to_string_lossy().into_owned();
+    let expected = format!("{file_str}\n");
+
+    for (pred, id, error) in [
+        ("-user", uid, "invalid user name or UID argument to -user"),
+        (
+            "-group",
+            gid,
+            "invalid group name or GID argument to -group",
+        ),
+    ] {
+        for arg in [format!(" {id}"), format!("\t  {id}")] {
+            ucmd()
+                .args(&[file_str.as_str(), pred, arg.as_str()])
+                .succeeds()
+                .stdout_is(&expected)
+                .no_stderr();
+        }
+
+        // Trailing blanks, blanks only, and negative numbers must still be rejected.
+        for bad in [format!(" {id} "), " ".to_string(), " -1".to_string()] {
+            ucmd()
+                .args(&[file_str.as_str(), pred, bad.as_str()])
+                .fails()
+                .stderr_contains(format!("{error}: '{bad}'"))
+                .no_stdout();
+        }
+    }
+}
+
+#[test]
 fn find_with_nouser_predicate() {
     ucmd()
         .args(&["test_data", "-nouser"])
