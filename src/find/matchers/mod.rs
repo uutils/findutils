@@ -151,6 +151,7 @@ pub struct MatcherIO<'a> {
     should_skip_dir: bool,
     exit_code: i32,
     quit: bool,
+    abort: bool,
     ignore_readdir_race: bool,
     /// The starting point as supplied for this walk.
     starting_point: Option<&'a Path>,
@@ -164,6 +165,7 @@ impl<'a> MatcherIO<'a> {
             should_skip_dir: false,
             exit_code: 0,
             quit: false,
+            abort: false,
             ignore_readdir_race: false,
             starting_point: None,
             stdout_errors: StdoutErrors::default(),
@@ -220,6 +222,18 @@ impl<'a> MatcherIO<'a> {
     #[must_use]
     pub fn should_quit(&self) -> bool {
         self.quit
+    }
+
+    /// Like `quit`, but for a fatal error: pending batches are not run either,
+    /// and find exits with 1.
+    pub(super) fn abort(&mut self) {
+        self.abort = true;
+        self.quit();
+    }
+
+    #[must_use]
+    pub(super) fn should_abort(&self) -> bool {
+        self.abort
     }
 
     #[must_use]

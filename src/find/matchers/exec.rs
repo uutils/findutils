@@ -50,6 +50,31 @@ fn report_run_error(executable: &str, error: &std::io::Error, matcher_io: &mut M
     ));
 }
 
+/// Give up on the whole search, as GNU find does, if the directory to run in
+/// cannot be entered. Spawning fails with the same error for that as for a
+/// command that cannot be run, so the directory has to be checked by itself.
+fn abort_if_cannot_enter(
+    entry: &WalkEntry,
+    dir: Option<&Path>,
+    matcher_io: &mut MatcherIO,
+) -> bool {
+    // Looking up "." needs the same search permission as chdir.
+    let denied = dir
+        .and_then(|dir| std::fs::metadata(dir.join(".")).err())
+        .filter(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let Some(e) = denied else {
+        return false;
+    };
+    matcher_io.report(format_args!(
+        "{}: Failed to save working directory in order to run a command on '{}': {}",
+        crate::find::program_name(),
+        entry.parent_and_name().1.to_string_lossy(),
+        strip_errno(&e)
+    ));
+    matcher_io.abort();
+    true
+}
+
 /// Reject a relative `$PATH` entry, which GNU find refuses for
 /// `-execdir`/`-okdir` since they run the command from the scanned directory.
 pub fn check_path_for_relative_entries(action: &str) -> Result<(), Box<dyn Error>> {
@@ -166,7 +191,10 @@ impl Matcher for SingleExecMatcher {
         match command.status() {
             Ok(status) => status.success(),
             Err(e) => {
-                report_run_error(&resolved_executable.to_string_lossy(), &e, matcher_io);
+                // Only checked now, to cost nothing when the command runs.
+                if !abort_if_cannot_enter(file_info, dir, matcher_io) {
+                    report_run_error(&resolved_executable.to_string_lossy(), &e, matcher_io);
+                }
                 false
             }
         }
@@ -244,6 +272,12 @@ impl Matcher for MultiExecMatcher {
                 return true;
             }
             self.run_command(command, matcher_io);
+        }
+
+        // Once per batch, before queuing it.
+        if abort_if_cannot_enter(file_info, dir, matcher_io) {
+            *pending = None;
+            return false;
         }
 
         // Only queue a batch once it has a file. Otherwise finishing the

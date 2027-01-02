@@ -683,6 +683,11 @@ fn process_dir(
                 }
 
                 matcher.matches(&entry, &mut matcher_io);
+                // Return before anything runs the pending batches.
+                if matcher_io.should_abort() {
+                    *quit = true;
+                    return 1;
+                }
                 if entry.depth() == 0 {
                     matcher.finished_dir(&mut matcher_io);
                 }

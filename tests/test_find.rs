@@ -886,6 +886,66 @@ fn execdir_root_failure_survives_quit() {
         .no_output();
 }
 
+/// A directory -execdir cannot enter ends the whole search: no `-o` branch,
+/// later starting point or pending batch is run.
+#[test]
+#[cfg(unix)]
+fn execdir_stops_at_a_directory_it_cannot_enter() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_noexec_").tempdir().unwrap();
+    let noexec = temp_dir.path().join("noexec");
+    for dir in [&noexec, &temp_dir.path().join("z")] {
+        fs::create_dir(dir).unwrap();
+        File::create(dir.join("file")).unwrap();
+    }
+    fs::set_permissions(&noexec, fs::Permissions::from_mode(0o444)).unwrap();
+    // Permissions do not stop root.
+    let enforced = fs::metadata(noexec.join(".")).is_err();
+
+    let message = format!(
+        "{PROGRAM}: Failed to save working directory in order to run a command on \
+         'file': Permission denied\n"
+    );
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "-execdir", "echo", "{}", ";", "-o", "-name", "file", "-print",
+            ],
+            "",
+        ),
+        (&["-execdir", "echo", "{}", "+"], ""),
+        (
+            &[
+                "-print", "-exec", "echo", "{}", "+", "-execdir", "echo", "{}", ";",
+            ],
+            "noexec/file\n",
+        ),
+        (&["-okdir", "echo", "{}", ";"], ""),
+    ];
+    if enforced {
+        for (expression, stdout) in cases {
+            let result = ucmd()
+                .current_dir(temp_dir.path())
+                .args(&["noexec", "z", "-name", "file"])
+                .args(expression)
+                .pipe_in("y\n")
+                // Only -okdir reads the answer.
+                .ignore_stdin_write_error()
+                .fails_with_code(1);
+            result.stdout_is(stdout);
+            if expression[0] == "-okdir" {
+                result.stderr_is(format!("< echo ... noexec/file > ? {message}"));
+            } else {
+                result.stderr_is(&message);
+            }
+        }
+    }
+
+    // Let the temporary directory be removed.
+    fs::set_permissions(&noexec, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// -execdir/-okdir chdir into the directory being scanned, so a relative $PATH
 /// entry would resolve there; GNU find refuses to run at all.
 #[cfg(unix)]
