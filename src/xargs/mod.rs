@@ -1441,6 +1441,8 @@ fn process_input_parallel(
 
 fn parse_delimiter(s: &str) -> Result<u8, String> {
     match s.strip_prefix('\\') {
+        Some("") => Ok(b'\\'),
+        Some("x") => Ok(0),
         Some(hex) if hex.starts_with('x') => {
             u8::from_str_radix(&hex[1..], 16).map_err(|e| format!("Invalid hex sequence: {e}"))
         }
