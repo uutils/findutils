@@ -731,6 +731,28 @@ fn test_updatedb_failed_write_keeps_old_database() {
     assert_eq!(std::fs::read_dir(db_dir.path()).unwrap().count(), 1);
 }
 
+// a killed run leaves its temporary file, and the next one can have the same process ID
+#[cfg(unix)]
+#[test]
+fn test_updatedb_ignores_leftover_temporary_file() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("db");
+
+    // exec keeps the process ID of the shell
+    Command::new("sh")
+        .args(["-c", r#"echo old > "$DB.$$.0.tmp"; exec "$0" "$@""#])
+        .arg(assert_cmd::cargo::cargo_bin("updatedb"))
+        .arg(format!("--localpaths={}", dir.path().display()))
+        .arg(format!("--output={}", db.display()))
+        .env("DB", &db)
+        .assert()
+        .success();
+
+    assert!(std::fs::read(&db).unwrap().starts_with(b"\0LOCATE02\0"));
+    assert_eq!(std::fs::read_dir(db_dir.path()).unwrap().count(), 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn test_updatedb_keeps_permissions_and_symlink() {

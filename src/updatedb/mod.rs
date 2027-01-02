@@ -356,7 +356,8 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
 ///
 /// Writes in place, without that protection, if `path` is something other than a
 /// regular file, such as `/dev/null`, if its directory does not allow creating
-/// files, or if a new file cannot be given the old owner and group.
+/// files, if a new file cannot be given the old owner and group, or if `path` is
+/// a mount point, such as a file bind-mounted into a container.
 fn write_database(
     path: &Path,
     contents: impl FnOnce(&mut dyn Write) -> io::Result<()>,
@@ -391,7 +392,14 @@ fn write_database(
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);
-            fs::rename(&temp, &target)
+            match fs::rename(&temp, &target) {
+                // A mount point cannot be replaced, only written to.
+                Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+                    fs::copy(&temp, &target)?;
+                    fs::remove_file(&temp)
+                }
+                result => result,
+            }
         });
     result.map_err(|e| {
         // The write error is the one worth reporting.
@@ -415,10 +423,6 @@ fn create_temp(
     let Some(name) = target.file_name().filter(|_| replace) else {
         return Ok(None);
     };
-    let mut name = name.to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let temp = target.with_file_name(name);
-
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // Keep others out until the file has the old database's permissions.
@@ -426,7 +430,19 @@ fn create_temp(
     if old.is_some() {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
-    let file = match options.open(&temp) {
+    // A killed run leaves its file behind, and in a container the next run often
+    // has the same process ID, so skip the names that are taken.
+    let mut attempt = 0;
+    let (temp, file) = loop {
+        let mut name = name.to_os_string();
+        name.push(format!(".{}.{attempt}.tmp", std::process::id()));
+        let temp = target.with_file_name(name);
+        match options.open(&temp) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
+            result => break (temp, result),
+        }
+    };
+    let file = match file {
         Ok(file) => file,
         Err(e) if old.is_some() && e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
         Err(e) => return Err(e),
