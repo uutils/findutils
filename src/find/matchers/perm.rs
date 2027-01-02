@@ -59,7 +59,16 @@ mod parsing {
         if plus_octal {
             None
         } else if pattern.contains(|c: char| c.is_ascii_digit()) {
-            parse_numeric(0, pattern, for_dir).ok()
+            parse_numeric(0, pattern, for_dir).ok().or_else(|| {
+                let umask = uucore::mode::get_umask();
+                pattern.split(',').try_fold(0, |mode, chunk| {
+                    if chunk.contains(|c: char| c.is_ascii_digit()) {
+                        parse_numeric(mode, chunk, for_dir).ok()
+                    } else {
+                        parse_symbolic(mode, chunk, umask, for_dir).ok()
+                    }
+                })
+            })
         } else {
             let umask = uucore::mode::get_umask();
             pattern.split(',').try_fold(0, |mode, chunk| {

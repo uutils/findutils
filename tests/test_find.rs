@@ -2427,6 +2427,24 @@ fn find_perm_plus_octal_is_rejected() {
 
 #[cfg(unix)]
 #[test]
+fn find_perm_octal_clause_after_symbolic_clause() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_perm_octal_clause_").tempdir().unwrap();
+    let path = temp_dir.path().join("f");
+    File::create(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    ucmd()
+        .arg(path)
+        .args(&["-perm", "a+rwx,-022", "-print"])
+        .succeeds()
+        .no_stderr()
+        .stdout_contains("f");
+}
+
+#[cfg(unix)]
+#[test]
 fn find_perm_slash_zero_warns() {
     // GNU find warns that `-perm /000` matches everything (and still does).
     ucmd()
