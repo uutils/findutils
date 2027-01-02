@@ -3829,6 +3829,11 @@ fn find_ls_uses_local_time() {
 fn find_argument_diagnostics_with_closed_stderr() {
     for (args, expected) in [
         (&[".", "-maxdepth", "0", "-printf", "%q"][..], "%q"),
+        // A failed warning must preserve escaped output on both sides.
+        (
+            &[".", "-maxdepth", "0", "-printf", r"\a\b\q\f\r\v"][..],
+            "\x07\x08\\q\x0c\r\x0b",
+        ),
         (&["-unknown"][..], ""),
     ] {
         let (reader, writer) = std::io::pipe().unwrap();
