@@ -3827,10 +3827,17 @@ fn find_ls_uses_local_time() {
 #[test]
 #[cfg(unix)]
 fn find_argument_diagnostics_with_closed_stderr() {
-    for args in [&[".", "-maxdepth", "0", "-printf", "%q"][..], &["-unknown"]] {
+    for (args, expected) in [
+        (&[".", "-maxdepth", "0", "-printf", "%q"][..], "%q"),
+        (&["-unknown"][..], ""),
+    ] {
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        ucmd().args(args).set_stderr(writer).fails_with_code(1);
+        ucmd()
+            .args(args)
+            .set_stderr(writer)
+            .fails_with_code(1)
+            .stdout_is(expected);
     }
 }
 

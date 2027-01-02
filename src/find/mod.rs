@@ -24,9 +24,14 @@ use uucore::error::strip_errno;
 use uucore::fs::FileInformation;
 use walkdir::cursor::Cursor;
 
+thread_local! {
+    // Parsers can warn without access to the traversal's MatcherIO.
+    static WARNING_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn warn(message: std::fmt::Arguments<'_>) {
     if writeln!(stderr(), "{message}").is_err() {
-        uucore::error::set_exit_code(1);
+        WARNING_FAILED.set(true);
     }
 }
 
@@ -922,8 +927,12 @@ pub fn program_name() -> &'static str {
 /// with the exit code. Note that the first string in args is expected to be
 /// the name of the executable.
 pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
-    match do_find(&args[1..], deps) {
-        Ok(ret) => ret,
+    // Isolate nested and concurrent library calls, including error returns.
+    let previous = WARNING_FAILED.replace(false);
+    let result = do_find(&args[1..], deps);
+    let warning_failed = WARNING_FAILED.replace(previous);
+    match result {
+        Ok(ret) => ret.max(i32::from(warning_failed)),
         Err(e) => {
             // This error is the one to report, not a failure to write.
             let _ = deps.get_output().borrow_mut().flush();

@@ -36,8 +36,7 @@ fn main() {
     };
     let strs: Vec<&str> = args.iter().map(std::convert::AsRef::as_ref).collect();
     let deps = findutils::find::StandardDependencies::new();
-    let status = findutils::find::find_main(&strs, &deps);
-    std::process::exit(status.max(uucore::error::get_exit_code()));
+    std::process::exit(findutils::find::find_main(&strs, &deps));
 }
 
 #[cfg(test)]
