@@ -88,6 +88,8 @@ enum PermissionsFormat {
 enum FormatDirective {
     // %a, %Ak
     AccessTime(TimeFormat),
+    // %Bk
+    BirthTime(TimeFormat),
     // %b, %k
     Blocks { large_blocks: bool },
     // %c, %Ck
@@ -334,6 +336,7 @@ impl FormatStringParser<'_> {
         let directive = match first {
             'a' => FormatDirective::AccessTime(TimeFormat::Strftime(CTIME_FORMAT.to_string())),
             'A' => FormatDirective::AccessTime(self.parse_time_specifier(first)?),
+            'B' => FormatDirective::BirthTime(self.parse_time_specifier(first)?),
             'b' => FormatDirective::Blocks {
                 large_blocks: false,
             },
@@ -595,6 +598,12 @@ fn format_directive<'entry>(
 
     let res: Cow<'entry, str> = match directive {
         FormatDirective::AccessTime(tf) => tf.apply(meta()?.accessed()?)?,
+
+        // Nothing is printed when the birth time is not known.
+        FormatDirective::BirthTime(tf) => match meta()?.created() {
+            Ok(time) => tf.apply(time)?,
+            Err(_) => "".into(),
+        },
 
         FormatDirective::Basename => {
             return Ok(format_basename(file_info));

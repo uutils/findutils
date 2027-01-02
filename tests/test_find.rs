@@ -2024,6 +2024,37 @@ fn find_printf_time_plus_fixed_width_fraction() {
 }
 
 #[test]
+fn find_printf_birth_time() {
+    let temp_dir = Builder::new().prefix("find_birth_").tempdir().unwrap();
+    let file_path = temp_dir.path().join("file");
+    File::create(&file_path).expect("create test file");
+
+    // Not every file system records the birth time.
+    let expected = match fs::metadata(&file_path).unwrap().created() {
+        Ok(time) => {
+            let age = time.duration_since(std::time::UNIX_EPOCH).unwrap();
+            format!("[{}.{:09}0]\n", age.as_secs(), age.subsec_nanos())
+        }
+        Err(_) => "[]\n".to_string(),
+    };
+
+    ucmd()
+        .arg(&file_path)
+        .args(&["-printf", "[%B@]\n"])
+        .succeeds()
+        .stdout_only(expected);
+}
+
+#[test]
+#[cfg(target_os = "linux")] // procfs has no birth times
+fn find_printf_unknown_birth_time_is_empty() {
+    ucmd()
+        .args(&["/proc/version", "-printf", "[%BY]\n"])
+        .succeeds()
+        .stdout_only("[]\n");
+}
+
+#[test]
 #[cfg(unix)]
 fn find_printf_epoch_times_before_1970() {
     let temp_dir = Builder::new().prefix("find_epoch_").tempdir().unwrap();
