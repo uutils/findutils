@@ -729,6 +729,7 @@ pub fn locate_main(args: &[&str]) -> i32 {
         Err(e) => {
             match e {
                 Error::NoMatches => {}
+                Error::IoErr(ref err) if err.kind() == io::ErrorKind::BrokenPipe => {}
                 _ => {
                     let _ = writeln!(&mut stderr(), "Error: {e}");
                 }

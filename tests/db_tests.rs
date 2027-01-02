@@ -23,6 +23,20 @@ fn test_locate_no_matches() {
 }
 
 #[test]
+#[cfg(unix)]
+fn test_locate_closed_output_is_silent() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::cargo_bin("locate")
+        .unwrap()
+        .args(["test_data", DB_FLAG])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
 fn test_locate_match() {
     Command::cargo_bin("locate")
         .expect("couldn't find locate binary")
