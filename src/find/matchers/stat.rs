@@ -6,7 +6,7 @@
 
 use std::os::unix::fs::MetadataExt;
 
-use super::{ComparableValue, Matcher, MatcherIO, WalkEntry};
+use super::{metadata_or_report, ComparableValue, Matcher, MatcherIO, WalkEntry};
 
 /// Inode number matcher.
 pub struct InodeMatcher {
@@ -20,11 +20,17 @@ impl InodeMatcher {
 }
 
 impl Matcher for InodeMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        match file_info.metadata() {
-            Ok(metadata) => self.ino.matches(metadata.ino()),
-            Err(_) => false,
-        }
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        // Ask the file first: on a mount point the directory listing has the number
+        // of the directory underneath. The listing will do if the file can't be
+        // read, and like GNU find that is then not an error.
+        file_info
+            .metadata()
+            .ok()
+            .map(MetadataExt::ino)
+            .or_else(|| file_info.listed_inode())
+            .or_else(|| metadata_or_report(file_info, matcher_io).map(MetadataExt::ino))
+            .is_some_and(|ino| self.ino.matches(ino))
     }
 }
 
@@ -40,11 +46,9 @@ impl LinksMatcher {
 }
 
 impl Matcher for LinksMatcher {
-    fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
-        match file_info.metadata() {
-            Ok(metadata) => self.nlink.matches(metadata.nlink()),
-            Err(_) => false,
-        }
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        metadata_or_report(file_info, matcher_io)
+            .is_some_and(|metadata| self.nlink.matches(metadata.nlink()))
     }
 }
 

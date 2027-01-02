@@ -3,6 +3,8 @@
 // For the full copyright and license information, please view the LICENSE
 // file that was distributed with this source code.
 
+#[cfg(unix)]
+use super::metadata_or_report;
 use super::{Follow, Matcher, MatcherIO, WalkEntry, WalkError};
 use std::error::Error;
 use std::path::Path;
@@ -36,16 +38,18 @@ impl SameFileMatcher {
 }
 
 impl Matcher for SameFileMatcher {
-    fn matches(&self, file_info: &WalkEntry, _matcher_io: &mut MatcherIO) -> bool {
+    fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
 
             // The path may be too long to be looked up again.
-            file_info.metadata().is_ok_and(|metadata| {
+            metadata_or_report(file_info, matcher_io).is_some_and(|metadata| {
                 metadata.dev() == self.info.dev() && metadata.ino() == self.info.inode()
             })
         }
+        #[cfg(not(unix))]
+        let _ = matcher_io;
         #[cfg(not(unix))]
         if let Ok(info) = get_file_info(file_info.path(), file_info.follow()) {
             info == self.info

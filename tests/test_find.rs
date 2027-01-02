@@ -1579,6 +1579,76 @@ fn empty_reports_unreadable_directory() {
     });
 }
 
+#[test]
+#[cfg(unix)]
+fn tests_report_files_they_cannot_stat() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp_dir = Builder::new().prefix("find_stat_").tempdir().unwrap();
+    let path = temp_dir.path().join("locked");
+    fs::create_dir(&path).unwrap();
+    File::create(path.join("f")).unwrap();
+    // The names in the directory can be read, but not the files' metadata.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let guard = UnreadableDirGuard { temp_dir, path };
+    if fs::symlink_metadata(guard.path.join("f")).is_ok() {
+        return; // e.g. root
+    }
+
+    for test in [
+        &["-nouser"][..],
+        &["-nogroup"],
+        &["-uid", "+0"],
+        &["-gid", "+0"],
+        &["-links", "1"],
+        &["-size", "0"],
+        &["-perm", "/777"],
+        &["-mtime", "-1"],
+        &["-mmin", "-60"],
+        &["-used", "-9"],
+        &["-newer", "/"],
+        &["-neweram", "/"],
+        &["-newermt", "1980-01-01"],
+        &["-fstype", "ext4"],
+        &["-samefile", "/"],
+        &["-empty"],
+    ] {
+        // The test is false, and like GNU find the error makes the exit status 1.
+        ucmd()
+            .current_dir(guard.temp_dir.path())
+            .args(&["locked", "-mindepth", "1"])
+            .args(test)
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_is(format!("{PROGRAM}: 'locked/f': Permission denied\n"));
+    }
+
+    // Several tests on the same file report it only once.
+    for tests in [
+        &["!", "-nouser", "!", "-size", "5"][..],
+        &["!", "-size", "5", "!", "-empty"],
+    ] {
+        ucmd()
+            .current_dir(guard.temp_dir.path())
+            .args(&["locked", "-mindepth", "1"])
+            .args(tests)
+            .fails_with_code(1)
+            .stdout_is("locked/f\n")
+            .stderr_is(format!("{PROGRAM}: 'locked/f': Permission denied\n"));
+    }
+
+    // -inum can take the number from the directory listing instead.
+    let inode = std::os::unix::fs::DirEntryExt::ino(
+        &fs::read_dir(&guard.path).unwrap().next().unwrap().unwrap(),
+    );
+    ucmd()
+        .current_dir(guard.temp_dir.path())
+        .args(&["locked", "-mindepth", "1", "-inum", &inode.to_string()])
+        .succeeds()
+        .stdout_is("locked/f\n")
+        .no_stderr();
+}
+
 /// Creates `old/sub/f` and the empty directory `old/empty`, last accessed and
 /// modified 40 days ago, in a new temporary directory.
 fn old_tree() -> tempfile::TempDir {
@@ -4156,7 +4226,7 @@ fn find_runs_pending_batch_after_quit() {
 #[case::delete(&["-name", "b", "-delete"], "Failed to delete")]
 #[case::printf(&["-printf", "%.3000000000p"], "find: 'standard output': Value too large")]
 #[case::ok(&["-ok", "echo", "{}", ";"], "< echo ... b > ? ")]
-#[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nError getting file size")]
+#[case::vanished(&["-exec", "rm", "-r", "{}", ";", "-print", "-size", "1"], "b\nfind: 'b': No such file or directory")]
 #[cfg_attr(target_os = "linux", case::other_file(&["-fprintf", "/dev/full", "x"], "find: /dev/full: "))]
 #[cfg(unix)]
 fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expected: &str) {

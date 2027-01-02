@@ -12,6 +12,8 @@ use std::error::Error;
 #[cfg(unix)]
 use uucore::mode::{parse_numeric, parse_symbolic};
 
+#[cfg(unix)]
+use super::metadata_or_report;
 use super::{Matcher, MatcherIO, WalkEntry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,25 +119,16 @@ impl Matcher for PermMatcher {
     #[cfg(unix)]
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
         use std::os::unix::fs::PermissionsExt;
-        match file_info.metadata() {
-            Ok(metadata) => {
-                let pattern = if metadata.is_dir() {
-                    self.dir_pattern
-                } else {
-                    self.file_pattern
-                };
-                self.comparison_type
-                    .mode_bits_match(pattern, metadata.permissions().mode())
-            }
-            Err(e) => {
-                matcher_io.report(format_args!(
-                    "Error getting permissions for {}: {}",
-                    file_info.path().to_string_lossy(),
-                    e
-                ));
-                false
-            }
-        }
+
+        metadata_or_report(file_info, matcher_io).is_some_and(|metadata| {
+            let pattern = if metadata.is_dir() {
+                self.dir_pattern
+            } else {
+                self.file_pattern
+            };
+            self.comparison_type
+                .mode_bits_match(pattern, metadata.permissions().mode())
+        })
     }
 
     #[cfg(not(unix))]

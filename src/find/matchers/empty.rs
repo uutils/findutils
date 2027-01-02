@@ -4,12 +4,10 @@
 // license that can be found in the LICENSE file or at
 // https://opensource.org/licenses/MIT.
 
-use std::io;
-
 use uucore::error::strip_errno;
 use walkdir::cursor::ReadDirBuffer;
 
-use super::{entry::open_dir, Matcher, MatcherIO, WalkEntry};
+use super::{entry::open_dir, metadata_or_report, Matcher, MatcherIO, WalkEntry};
 
 pub struct EmptyMatcher;
 
@@ -21,12 +19,11 @@ impl EmptyMatcher {
 
 impl Matcher for EmptyMatcher {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
-        let result = if file_info.file_type().is_file() {
-            file_info
-                .metadata()
-                .map(|meta| meta.len() == 0)
-                .map_err(io::Error::from)
-        } else if file_info.file_type().is_dir() {
+        if file_info.file_type().is_file() {
+            return metadata_or_report(file_info, matcher_io).is_some_and(|meta| meta.len() == 0);
+        }
+
+        let result = if file_info.file_type().is_dir() {
             // Reading the directory renews its access time, so get the metadata first.
             let _ = file_info.metadata();
             open_dir(file_info.path())
