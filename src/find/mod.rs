@@ -519,6 +519,11 @@ impl Walk<'_> {
                     self.dangling.insert(entry.path().into(), link);
                     continue;
                 }
+                // walkdir has its own idea of what a link given as starting point leads
+                // to. If it changed since, don't list what the tests don't see.
+                Some(Ok(entry)) if entry.depth() == 0 && !entry.file_type().is_dir() => {
+                    self.entries.skip_current_dir();
+                }
                 // walkdir would open it, which may fail, to find this out.
                 Some(Ok(entry))
                     if entry.file_type().is_dir() && is_on_other_device(entry, self.device) =>
@@ -2351,5 +2356,34 @@ mod tests {
         let rc = find_main(&["find", "./test_data/simple/subdir", "-ls"], &deps);
 
         assert_eq!(rc, 0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn walk_skips_starting_link_not_seen_as_directory() {
+        let temp_dir = Builder::new().prefix("starting_link").tempdir().unwrap();
+        fs::create_dir(temp_dir.path().join("private")).unwrap();
+        fs::write(temp_dir.path().join("private/file"), "").unwrap();
+        let start = temp_dir.path().join("start");
+        symlink("private", &start).unwrap();
+
+        // As if the link had changed in between: walkdir follows it, the tests don't.
+        let config = Config::default();
+        let walk = Walk {
+            entries: walkdir::cursor::Cursor::builder()
+                .follow_root_links(true)
+                .build(&start),
+            root: &start,
+            config: &config,
+            device: None,
+            above_root: vec![],
+            dangling: BTreeMap::new(),
+            held: vec![],
+            next: vec![],
+        };
+        let paths: Vec<_> = walk
+            .map(|entry| entry.unwrap().path().to_path_buf())
+            .collect();
+        assert_eq!(paths, [start]);
     }
 }
