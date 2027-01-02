@@ -740,30 +740,22 @@ fn test_locate_follow_and_nofollow_long_options() {
     std::fs::write(&db, contents).unwrap();
     let db_flag = format!("--database={}", db.display());
 
-    // --follow resolves symlinks, so a broken symlink does not exist.
-    Command::cargo_bin("locate")
-        .expect("couldn't find locate binary")
-        .args(["--existing", "--follow", "dangling", &db_flag])
-        .assert()
-        .failure();
-
-    // --nofollow checks the link itself, so a broken symlink exists.
-    Command::cargo_bin("locate")
-        .expect("couldn't find locate binary")
-        .args(["--existing", "--nofollow", "dangling", &db_flag])
-        .assert()
-        .success();
-
-    // Last flag wins across long and short forms.
-    Command::cargo_bin("locate")
-        .expect("couldn't find locate binary")
-        .args(["--existing", "-P", "--follow", "dangling", &db_flag])
-        .assert()
-        .failure();
-
-    Command::cargo_bin("locate")
-        .expect("couldn't find locate binary")
-        .args(["--existing", "-L", "--nofollow", "dangling", &db_flag])
-        .assert()
-        .success();
+    // --follow resolves symlinks, so a broken symlink does not exist; --nofollow
+    // checks the link itself. The last flag wins across long and short forms.
+    for (args, expected) in [
+        (&["--follow"][..], 1),
+        (&["--nofollow"], 0),
+        (&["-P", "--follow"], 1),
+        (&["-L", "--nofollow"], 0),
+    ] {
+        // A usage error also exits with 1, but it writes to stderr.
+        Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .arg("--existing")
+            .args(args)
+            .args(["dangling", &db_flag])
+            .assert()
+            .code(expected)
+            .stderr("");
+    }
 }
