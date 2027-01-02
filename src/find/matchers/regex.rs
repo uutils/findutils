@@ -7,7 +7,8 @@
 use std::{error::Error, fmt, str::FromStr};
 
 use onig::{
-    EncodedBytes, Regex, RegexOptions, SearchOptions, Syntax, SyntaxBehavior, SyntaxOperator,
+    EncodedBytes, EncodedChars, MatchParam, Regex, RegexOptions, SearchOptions, Syntax,
+    SyntaxBehavior, SyntaxOperator,
 };
 use uucore::i18n::{get_ctype_encoding, UEncoding};
 
@@ -171,18 +172,30 @@ impl Matcher for RegexMatcher {
     fn matches(&self, file_info: &WalkEntry, _: &mut MatcherIO) -> bool {
         let path = file_info.path();
         match self.encoding {
-            UEncoding::Utf8 => self.regex.is_match(path.to_string_lossy().as_ref()),
+            UEncoding::Utf8 => matches_whole(&self.regex, path.to_string_lossy().as_ref()),
             UEncoding::Ascii => {
                 let bytes = uucore::os_str_as_bytes_lossy(path.as_os_str());
-                self.regex.match_with_encoding(
-                    EncodedBytes::ascii(&bytes),
-                    0,
-                    SearchOptions::SEARCH_OPTION_WHOLE_STRING,
-                    None,
-                ) == Some(bytes.len())
+                matches_whole(&self.regex, EncodedBytes::ascii(&bytes))
             }
         }
     }
+}
+
+/// Whether `regex` matches the whole of `text`.
+///
+/// `Regex::is_match` panics when Oniguruma gives up, for instance after too much backtracking,
+/// so such a path counts as not matching instead.
+fn matches_whole<T: EncodedChars>(regex: &Regex, text: T) -> bool {
+    matches!(
+        regex.match_with_param(
+            text,
+            0,
+            SearchOptions::SEARCH_OPTION_WHOLE_STRING,
+            None,
+            MatchParam::default(),
+        ),
+        Ok(Some(_))
+    )
 }
 
 #[cfg(test)]
