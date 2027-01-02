@@ -460,10 +460,7 @@ impl Display for CommandExecutionError {
             Self::Killed { program, signal } => {
                 write!(f, "{program}: terminated by signal {signal}")
             }
-            Self::CannotRun { program, err } => {
-                write!(f, "failed to run command '{program}': {}", strip_errno(err))
-            }
-            Self::NotFound { program, err } => {
+            Self::CannotRun { program, err } | Self::NotFound { program, err } => {
                 write!(f, "failed to run command '{program}': {}", strip_errno(err))
             }
             Self::Unknown => write!(f, "Unknown error running command"),
