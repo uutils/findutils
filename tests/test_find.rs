@@ -3923,6 +3923,7 @@ fn find_output_comes_before_other_writers(#[case] action: &[&str], #[case] expec
         .args(&["b", "-maxdepth", "0", "-print"])
         .args(action)
         .pipe_in("n\n")
+        .ignore_stdin_write_error()
         .set_stdout(writer.try_clone().unwrap())
         .set_stderr(writer)
         .run();
