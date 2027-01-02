@@ -232,6 +232,9 @@ impl Patterns {
 /// whose context-dependent final sigma (`Σ` -> `ς`) can fold the same letter
 /// differently in a pattern and in a path.
 fn lowercase_chars(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
