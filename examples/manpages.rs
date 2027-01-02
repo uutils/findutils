@@ -18,23 +18,16 @@ fn generate(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     // find has its own expression parser rather than a clap command.
     fs::write(dir.join("find.1"), include_bytes!("../docs/man/find.1"))?;
-    let locate = locate::uu_app().long_about(
-        "Search names recorded by updatedb. New or removed files are reflected only \
-         after the database is refreshed. By default any matching substring is sufficient.",
-    );
-    let updatedb = updatedb::uu_app().long_about(
-        "Use --option=value to set each option. The database may reveal names of files \
-         its readers cannot access. Choose its location and permissions accordingly.",
-    );
-    let xargs = xargs::xargs_command().long_about(
-        "Append input items to the command arguments. By default blanks and newlines \
-         separate items, and quotes and backslashes protect literal characters. \
-         Without a command, print each batch of arguments separated by spaces.",
-    );
     for (command, extra) in [
-        (locate, include_str!("../docs/man/locate.extra")),
-        (updatedb, include_str!("../docs/man/updatedb.extra")),
-        (xargs, include_str!("../docs/man/xargs.extra")),
+        (locate::uu_app(), include_str!("../docs/man/locate.extra")),
+        (
+            updatedb::uu_app(),
+            include_str!("../docs/man/updatedb.extra"),
+        ),
+        (
+            xargs::xargs_command(),
+            include_str!("../docs/man/xargs.extra"),
+        ),
     ] {
         // clap falls back to the argument ID in --help, but clap_mangen
         // needs explicit value names to show which options take arguments.
@@ -46,9 +39,8 @@ fn generate(dir: &Path) -> io::Result<()> {
                 arg
             }
         });
-        let page = Man::new(command)
-            .date("2026-12-24")
-            .manual("uutils findutils");
+        // Keep the date field empty without shifting the source into its place.
+        let page = Man::new(command).date("\"\"").manual("uutils findutils");
         let mut file = File::create(dir.join(page.get_filename()))?;
         page.render(&mut file)?;
         file.write_all(extra.as_bytes())?;

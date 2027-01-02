@@ -1697,6 +1697,11 @@ pub fn xargs_command() -> clap::Command {
         .args_override_self(true)
         .infer_long_args(true)
         .about("Run commands using arguments derived from standard input")
+        .long_about(
+            "Append input items to the command arguments. By default blanks and newlines \
+             separate items, and quotes and backslashes protect literal characters. \
+             Without a command, print each batch of arguments separated by spaces.",
+        )
         .arg(
             Arg::new(options::COMMAND)
                 .help("The command to run")

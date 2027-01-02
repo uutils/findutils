@@ -315,6 +315,10 @@ impl TryFrom<ArgMatches> for ParsedInfo {
 pub fn uu_app() -> Command {
     Command::new("locate")
         .about("Search a database of file names")
+        .long_about(
+            "Search names recorded by updatedb. New or removed files are reflected only \
+             after the database is refreshed. By default any matching substring is sufficient.",
+        )
         .version(crate_version!())
         .args_override_self(true)
         .arg(
@@ -638,19 +642,15 @@ fn is_db_too_old(age: jiff::SignedDuration, max_age: usize) -> bool {
 fn do_locate(args: &[&str]) -> LocateResult<()> {
     let matches = uu_app().try_get_matches_from(args);
     match matches {
-        Err(e) => {
-            let mut app = uu_app();
-
-            match e.kind() {
-                clap::error::ErrorKind::DisplayHelp => {
-                    app.print_help()?;
-                }
-                clap::error::ErrorKind::DisplayVersion => {
-                    write!(io::stdout(), "{}", app.render_version())?;
-                }
-                _ => return Err(e.with_exit_code(1).into()),
+        Err(e) => match e.kind() {
+            clap::error::ErrorKind::DisplayHelp => {
+                e.print()?;
             }
-        }
+            clap::error::ErrorKind::DisplayVersion => {
+                write!(io::stdout(), "{}", uu_app().render_version())?;
+            }
+            _ => return Err(e.with_exit_code(1).into()),
+        },
         Ok(matches) => {
             let ParsedInfo { patterns, config } = ParsedInfo::try_from(matches)?;
             let no_search = patterns.is_empty();

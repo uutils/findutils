@@ -1,4 +1,4 @@
-.Dd December 24, 2026
+.Dd January 2, 2027
 .Dt FIND 1
 .Os uutils findutils
 .Sh NAME
@@ -69,10 +69,14 @@ respectively.
 Starting paths have depth zero.
 .It Fl d , Fl depth
 Visit directory contents before the directory itself.
-.It Fl xdev
+.It Fl xdev , Fl mount
 Stay on the starting file system.
-.It Fl mount
-Skip other file systems including their mount points.
+With
+.Fl xdev ,
+list mount points of other file systems without descending into them.
+With
+.Fl mount ,
+skip those mount points as well.
 .It Fl follow
 Follow symbolic links.
 .It Fl noleaf
@@ -95,8 +99,18 @@ or from standard input if it is
 .Sq - .
 .It Fl regextype Ar syntax
 Select the syntax for subsequent regular expressions.
-The default is
-.Cm emacs .
+Choose
+.Cm emacs
+(the default),
+.Cm grep , posix-basic
+or
+.Cm posix-extended .
+Both
+.Cm ed
+and
+.Cm sed
+are aliases for
+.Cm posix-basic .
 .El
 .Sh TESTS
 .Bl -tag -width Ds
@@ -178,6 +192,9 @@ for access, birth, status change or modification time.
 With Y set to
 .Cm t ,
 the reference is a date string instead of a file.
+On Linux,
+.Fl newerBY
+fails because the birth time of the entry is unavailable.
 .It Fl atime Ar n , Fl ctime Ar n , Fl mtime Ar n
 Test the age of the last access, status change or modification in days.
 .It Fl amin Ar n , Fl cmin Ar n , Fl mmin Ar n
@@ -190,12 +207,9 @@ Test the number of days between the last status change and subsequent access.
 .It Fl print , Fl print0
 Write the path followed by a newline or a NUL byte, respectively.
 .It Fl printf Ar format
-Format each result.
-For example,
-.Cm %p
-expands to the path and
-.Cm %f
-to its final component.
+Write each result using the directives and escapes in
+.Sx OUTPUT FORMAT .
+No newline is added automatically.
 .It Fl fprint Ar file , Fl fprint0 Ar file , Fl fprintf Ar file Ar format
 Write the output of
 .Fl print , Fl print0
@@ -244,6 +258,86 @@ for usage, and
 or
 .Fl Fl version
 for the version.
+.Sh OUTPUT FORMAT
+The format for
+.Fl printf
+and
+.Fl fprintf
+copies ordinary characters literally and expands the following directives:
+.Bl -tag -width "%Ak, %Ck, %Tk"
+.It Cm %p , \&%P
+Path, or path with the starting point removed.
+.It Cm %H , %d
+Starting point and depth below it, starting at zero.
+.It Cm %h , %f
+Directory portion and final component of the path.
+.It Cm %l
+Target of a symbolic link, otherwise an empty string.
+.It Cm %y , %Y
+File type, without or with following symbolic links.
+For a link with a missing target, a loop or another error,
+.Cm %Y
+prints
+.Cm N , L
+or
+.Cm \&? ,
+respectively.
+.It Cm \&%D , %F
+Device number and file system type.
+.It Cm %i , %n
+Inode number and hard link count.
+.It Cm %m , %M
+Permissions in octal and symbolic form.
+.It Cm %u , \&%U
+Owner name and numeric user ID.
+.It Cm %g , %G
+Group name and numeric group ID.
+.It Cm %s
+Size in bytes.
+.It Cm %b , %k
+Space used in 512-byte and 1024-byte blocks, respectively.
+.It Cm %S
+Ratio of allocated space to file size.
+.It Cm %a , %c , %t
+Last access, status change and modification times, respectively.
+.It Cm \&%A Ns Ar k , Cm \&%C Ns Ar k , Cm \&%T Ns Ar k
+The same times formatted according to the following character
+.Ar k .
+Use
+.Cm @
+for seconds since the Unix epoch,
+.Cm +
+for the date and time joined by a plus sign, or a supported
+.Xr strftime 3
+conversion character such as
+.Cm Y
+for the year.
+.It Cm %%
+A literal percent sign.
+.El
+.Pp
+Between the percent sign and the directive, specify optional flags
+.Pq space , Cm + , # , - , 0 ,
+field width and a precision introduced by a dot.
+For example,
+.Cm %-20f
+left-aligns the file name in a field at least 20 bytes wide.
+.Pp
+The following backslash escapes are recognized:
+.Bl -tag -width "%Ak, %Ck, %Tk"
+.It Cm \ea , \eb , \ef
+Alert, backspace and form feed.
+.It Cm \en , \er , \et , \ev
+Newline, carriage return, horizontal tab and vertical tab.
+.It Cm \e\e
+A literal backslash.
+.It Cm \e Ns Ar nnn
+A byte given by one to three octal digits, for example
+.Cm \e0
+for NUL.
+.It Cm \ec
+Flush the output and ignore the rest of the format for this entry.
+.El
 .Sh ENVIRONMENT
 .Bl -tag -width UUTILS_DIAG
 .It Ev UUTILS_DIAG

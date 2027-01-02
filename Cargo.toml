@@ -53,6 +53,10 @@ rstest = "0.29.0"
 tempfile = "3"
 uutests = "0.13.0"
 
+[[example]]
+name = "manpages"
+test = true
+
 [[bench]]
 name = "find_bench"
 harness = false

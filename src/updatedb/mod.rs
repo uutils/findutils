@@ -111,6 +111,10 @@ impl Display for DbFormat {
 pub fn uu_app() -> Command {
     Command::new("updatedb")
         .about("Build a file name database for locate")
+        .long_about(
+            "Use --option=value to set each option. The database may reveal names of files \
+             its readers cannot access. Choose its location and permissions accordingly.",
+        )
         .version(crate_version!())
         .arg(
             Arg::new("findoptions")
