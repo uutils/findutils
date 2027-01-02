@@ -106,3 +106,15 @@ pub fn get_dir_entry_for(root: &str, path: &str) -> WalkEntry {
 
     WalkEntry::new(path, depth, Follow::Never)
 }
+
+/// Write a file for a time zone that is always 7 hours ahead of UTC.
+pub fn write_time_zone_file(path: &Path) {
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        zone.extend(count.to_be_bytes());
+    }
+    zone.extend((7 * 3600i32).to_be_bytes());
+    zone.extend(b"\0\0XYZ\0");
+    std::fs::write(path, zone).unwrap();
+}

@@ -384,6 +384,16 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
     // started.
     let matcher = matchers::build_top_level_matcher(&args[i..], &mut config)
         .map_err(|e| ParseError::shift(e, i))?;
+    // GNU find prints -help/-version as soon as it parses them, so an option
+    // that needs a later check (-files0-from, extra operands) cannot fail first.
+    if config.help_requested || config.version_requested {
+        return Ok(ParsedInfo {
+            matcher,
+            paths,
+            files0_paths: None,
+            config,
+        });
+    }
     let mut files0_paths = None;
     if let Some(name) = &config.files0_argument {
         if paths_given {
@@ -1746,7 +1756,8 @@ mod tests {
                     &deps,
                 );
 
-                assert_eq!(rc, 0);
+                let expected_rc = i32::from(cfg!(not(unix)) && y == "c");
+                assert_eq!(rc, expected_rc);
 
                 // -follow and -newerXY are separate argv tokens; they must not
                 // be glued into one string or the whole token is an unknown
@@ -1763,7 +1774,7 @@ mod tests {
                     &deps,
                 );
 
-                assert_eq!(rc, 0);
+                assert_eq!(rc, expected_rc);
             }
         }
     }

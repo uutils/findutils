@@ -10,7 +10,10 @@ pub mod updatedb;
 pub mod xargs;
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use jiff::tz::TimeZone;
 
 /// Split a `PATH`-style list of paths.
 ///
@@ -42,6 +45,26 @@ pub(crate) fn bytes_to_path(bytes: &[u8]) -> PathBuf {
 #[cfg(not(unix))]
 pub(crate) fn bytes_to_path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// The local time zone, without reading a relative `TZ` as a file.
+///
+/// `TimeZone::system()` opens a `TZ` that is neither a rule nor a known time zone as a path.
+/// In a directory that others can write to, they could then choose the time zone.
+pub(crate) fn local_time_zone() -> TimeZone {
+    static LOCAL: LazyLock<TimeZone> = LazyLock::new(|| {
+        let tz = std::env::var("TZ").unwrap_or_default();
+        let name = tz.strip_prefix(':').unwrap_or(&tz);
+        if name.is_empty() || Path::new(name).is_absolute() {
+            return TimeZone::system();
+        }
+        // TZ=../zoneinfo/Europe/Paris names a time zone too
+        let name = name.rsplit_once("zoneinfo/").map_or(name, |(_, name)| name);
+        TimeZone::posix(&tz)
+            .or_else(|_| TimeZone::get(name))
+            .unwrap_or_else(|_| TimeZone::unknown())
+    });
+    LOCAL.clone()
 }
 
 #[cfg(test)]
