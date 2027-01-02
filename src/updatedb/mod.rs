@@ -319,6 +319,12 @@ fn do_updatedb(args: &[&str]) -> UResult<()> {
         clauses.push(clause);
     }
     for path in config.prune_paths.iter().filter_map(|p| p.to_str()) {
+        if path != "/" && path.ends_with('/') {
+            return Err(USimpleError::new(
+                1,
+                format!("{path}: pruned paths should not contain trailing slashes"),
+            ));
+        }
         clauses.push(vec![
             String::from("-regex"),
             path.to_string(),
