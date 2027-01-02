@@ -725,6 +725,8 @@ fn process_dir(
         0 => {}
         code => ret = code,
     }
+    // The flush before a pending batch may be what finds stdout closed.
+    *quit |= matcher_io.should_quit();
 
     ret
 }
