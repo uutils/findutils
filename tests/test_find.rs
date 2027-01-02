@@ -3825,6 +3825,16 @@ fn find_ls_uses_local_time() {
 }
 
 #[test]
+#[cfg(unix)]
+fn find_argument_diagnostics_with_closed_stderr() {
+    for args in [&[".", "-maxdepth", "0", "-printf", "%q"][..], &["-unknown"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        ucmd().args(args).set_stderr(writer).fails_with_code(1);
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn find_reports_stdout_write_error_once() {
     for actions in [

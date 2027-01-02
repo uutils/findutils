@@ -24,6 +24,12 @@ use uucore::error::strip_errno;
 use uucore::fs::FileInformation;
 use walkdir::cursor::Cursor;
 
+fn warn(message: std::fmt::Arguments<'_>) {
+    if writeln!(stderr(), "{message}").is_err() {
+        uucore::error::set_exit_code(1);
+    }
+}
+
 pub struct Config {
     /// Whether to stay out of directories on other file systems (-xdev, -mount).
     same_file_system: bool,
@@ -249,12 +255,12 @@ impl Iterator for Files0Paths {
             }
             if buffer.is_empty() {
                 // Skip it so as to avoid a file not found error.
-                eprintln!(
+                warn(format_args!(
                     "{}: '{}':{}: invalid zero-length file name",
                     program_name(),
                     self.source,
                     self.position
-                );
+                ));
                 self.skipped_empty = true;
                 continue;
             }
@@ -333,10 +339,10 @@ fn parse_args(args: &[&str]) -> Result<ParsedInfo, Box<dyn Error>> {
                     if flag == "help" {
                         config.debug_help_requested = true;
                     } else if !DEBUG_FLAGS.iter().any(|(name, _)| *name == flag) {
-                        eprintln!(
+                        warn(format_args!(
                             "{}: Ignoring unrecognised debug flag '{flag}'",
                             program_name()
-                        );
+                        ));
                     }
                 }
                 i += 1;
@@ -930,7 +936,7 @@ pub fn find_main(args: &[&str], deps: &dyn Dependencies) -> i32 {
                     .is_some_and(|parse_error| parse_error.render(args));
             // The report heads itself with the same line.
             if !rendered {
-                writeln!(&mut stderr(), "{}: {e}", program_name()).unwrap();
+                let _ = writeln!(&mut stderr(), "{}: {e}", program_name());
             }
             1
         }

@@ -182,10 +182,10 @@ impl FormatStringParser<'_> {
         const OCTAL_RADIX: u32 = 8;
 
         if self.string.is_empty() {
-            eprintln!(
+            crate::find::warn(format_args!(
                 "{}: warning: escape `\\' followed by nothing at all",
                 crate::find::program_name()
-            );
+            ));
             return Ok(FormatComponent::Literal("\\".to_owned()));
         }
 
@@ -223,10 +223,10 @@ impl FormatStringParser<'_> {
                 '0' => "\0",
                 '\\' => "\\",
                 c => {
-                    eprintln!(
+                    crate::find::warn(format_args!(
                         "{}: warning: unrecognized escape '\\{c}'",
                         crate::find::program_name()
-                    );
+                    ));
                     return Ok(FormatComponent::Literal(format!("\\{c}")));
                 }
             };
@@ -268,10 +268,10 @@ impl FormatStringParser<'_> {
 
     fn parse_time_specifier(&mut self, first: char) -> Result<TimeFormat, Box<dyn Error>> {
         if self.string.is_empty() {
-            eprintln!(
+            crate::find::warn(format_args!(
                 "{}: warning: format directive `%{first}' should be followed by another character",
                 crate::find::program_name()
-            );
+            ));
             return Ok(TimeFormat::Literal(format!("%{first}")));
         }
         match self.advance_one()? {
@@ -379,10 +379,10 @@ impl FormatStringParser<'_> {
                 .into());
             }
             _ => {
-                eprintln!(
+                crate::find::warn(format_args!(
                     "{}: warning: unrecognized format directive '%{first}'",
                     crate::find::program_name()
-                );
+                ));
                 let text = &start[..start.len() - self.string.len()];
                 return Ok(FormatComponent::Literal(format!("%{text}")));
             }

@@ -5,6 +5,7 @@
 // https://opensource.org/licenses/MIT.
 
 use std::ffi::OsString;
+use std::io::{stderr, Write};
 
 /// Collect the process arguments as UTF-8 strings.
 ///
@@ -24,7 +25,8 @@ fn main() {
     let args = match collect_utf8_args(std::env::args_os()) {
         Ok(args) => args,
         Err(invalid) => {
-            eprintln!(
+            let _ = writeln!(
+                stderr(),
                 "{}: invalid (non-UTF-8) argument: {}",
                 findutils::find::program_name(),
                 invalid.to_string_lossy()
@@ -34,7 +36,8 @@ fn main() {
     };
     let strs: Vec<&str> = args.iter().map(std::convert::AsRef::as_ref).collect();
     let deps = findutils::find::StandardDependencies::new();
-    std::process::exit(findutils::find::find_main(&strs, &deps));
+    let status = findutils::find::find_main(&strs, &deps);
+    std::process::exit(status.max(uucore::error::get_exit_code()));
 }
 
 #[cfg(test)]
