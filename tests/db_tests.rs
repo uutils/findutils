@@ -708,3 +708,59 @@ fn test_locate_limit_statistics_reports_every_database() {
         .collect();
     assert_eq!(matching, ["Matching Filenames: 1", "Matching Filenames: 1"]);
 }
+
+#[test]
+fn test_locate_follow_and_nofollow_long_options() {
+    for flag in ["--follow", "--nofollow"] {
+        Command::cargo_bin("locate")
+            .expect("couldn't find locate binary")
+            .args([flag, "abbbc", DB_FLAG])
+            .assert()
+            .success();
+    }
+
+    // Verify broken-symlink behavior and last-flag-wins overrides with --existing.
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("dangling");
+    #[cfg(unix)]
+    let symlink_res = std::os::unix::fs::symlink(dir.path().join("missing"), &link);
+    #[cfg(windows)]
+    let symlink_res = std::os::windows::fs::symlink_file(dir.path().join("missing"), &link);
+    if symlink_res.is_err() {
+        return;
+    }
+
+    let db = dir.path().join("db");
+    let mut contents = b"\0LOCATE02\0\0".to_vec();
+    contents.extend_from_slice(link.to_string_lossy().as_bytes());
+    contents.push(0);
+    std::fs::write(&db, contents).unwrap();
+    let db_flag = format!("--database={}", db.display());
+
+    // --follow resolves symlinks, so a broken symlink does not exist.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--existing", "--follow", "dangling", &db_flag])
+        .assert()
+        .failure();
+
+    // --nofollow checks the link itself, so a broken symlink exists.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--existing", "--nofollow", "dangling", &db_flag])
+        .assert()
+        .success();
+
+    // Last flag wins across long and short forms.
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--existing", "-P", "--follow", "dangling", &db_flag])
+        .assert()
+        .failure();
+
+    Command::cargo_bin("locate")
+        .expect("couldn't find locate binary")
+        .args(["--existing", "-L", "--nofollow", "dangling", &db_flag])
+        .assert()
+        .success();
+}
