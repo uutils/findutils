@@ -1077,6 +1077,25 @@ enum XargsError {
     CommandExecution(CommandExecutionError),
     Io(io::Error),
     Untyped(String),
+    /// An error after an earlier command already failed, so xargs still
+    /// reports it but keeps exit status 123 instead of downgrading to 1.
+    AfterCommandFailure(Box<Self>),
+}
+
+impl XargsError {
+    fn exit_code(&self) -> i32 {
+        match self {
+            Self::CommandExecution(CommandExecutionError::UrgentlyFailed) => 124,
+            Self::CommandExecution(CommandExecutionError::Killed { .. }) => 125,
+            Self::CommandExecution(CommandExecutionError::CannotRun(_)) => 126,
+            Self::CommandExecution(CommandExecutionError::NotFound) => 127,
+            Self::AfterCommandFailure(_) => 123,
+            Self::ArgumentTooLarge
+            | Self::CommandExecution(CommandExecutionError::Unknown)
+            | Self::Io(_)
+            | Self::Untyped(_) => 1,
+        }
+    }
 }
 
 impl Display for XargsError {
@@ -1086,6 +1105,7 @@ impl Display for XargsError {
             Self::CommandExecution(e) => write!(f, "{e}"),
             Self::Io(e) => write!(f, "{e}"),
             Self::Untyped(s) => write!(f, "{s}"),
+            Self::AfterCommandFailure(e) => write!(f, "{e}"),
         }
     }
 }
@@ -1288,9 +1308,16 @@ fn combine_results(
     first: Result<CommandResult, XargsError>,
     second: Result<CommandResult, XargsError>,
 ) -> Result<CommandResult, XargsError> {
-    let mut result = first?;
-    result.combine(second?);
-    Ok(result)
+    match (first?, second) {
+        (mut result, Ok(other)) => {
+            result.combine(other);
+            Ok(result)
+        }
+        (CommandResult::Failure, Err(e)) if e.exit_code() == 1 => {
+            Err(XargsError::AfterCommandFailure(Box::new(e)))
+        }
+        (_, Err(e)) => Err(e),
+    }
 }
 
 fn process_input(
@@ -1304,11 +1331,15 @@ fn process_input(
         return process_input_parallel(batches, max_procs);
     }
     let running = RunningCommands::default();
-    let mut result = CommandResult::Success;
+    let mut result = Ok(CommandResult::Success);
     for batch in batches {
-        result.combine(batch?.execute(&running)?);
+        let step = batch.and_then(|builder| builder.execute(&running));
+        result = combine_results(result, step);
+        if result.is_err() {
+            break;
+        }
     }
-    Ok(result)
+    result
 }
 
 type Worker<'scope> = ScopedJoinHandle<'scope, Result<CommandResult, XargsError>>;
@@ -1994,17 +2025,7 @@ pub fn xargs_main(args: &[&str]) -> i32 {
         Ok(CommandResult::Failure) => 123,
         Err(e) => {
             eprintln!("Error: {e}");
-            if let XargsError::CommandExecution(cx) = e {
-                match cx {
-                    CommandExecutionError::UrgentlyFailed => 124,
-                    CommandExecutionError::Killed { .. } => 125,
-                    CommandExecutionError::CannotRun(_) => 126,
-                    CommandExecutionError::NotFound => 127,
-                    CommandExecutionError::Unknown => 1,
-                }
-            } else {
-                1
-            }
+            e.exit_code()
         }
     }
 }
@@ -2716,5 +2737,48 @@ mod tests {
         let running = RunningCommands::default();
         let result = running.run(|| Err::<(), _>(out_of_processes()), Ok);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn combine_results_keeps_123_over_input_errors() {
+        let err = combine_results(
+            Ok(CommandResult::Failure),
+            Err(XargsError::ArgumentTooLarge),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.exit_code(), 123);
+        assert_eq!(err.to_string(), "Argument too large");
+
+        let quote_err = io::Error::new(io::ErrorKind::InvalidInput, UnterminatedQuote(b'"'));
+        let err = combine_results(Ok(CommandResult::Failure), Err(XargsError::Io(quote_err)))
+            .err()
+            .unwrap();
+        assert_eq!(err.exit_code(), 123);
+        assert!(err.to_string().contains("unmatched double quote"));
+
+        let err = combine_results(
+            Ok(CommandResult::Success),
+            Err(XargsError::ArgumentTooLarge),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.exit_code(), 1);
+
+        // Fatal command statuses (124-127) still take precedence over 123.
+        for (cx, expected_code) in [
+            (CommandExecutionError::UrgentlyFailed, 124),
+            (CommandExecutionError::Killed { signal: 9 }, 125),
+            (
+                CommandExecutionError::CannotRun(io::Error::from(io::ErrorKind::PermissionDenied)),
+                126,
+            ),
+            (CommandExecutionError::NotFound, 127),
+        ] {
+            let err = combine_results(Ok(CommandResult::Failure), Err(cx.into()))
+                .err()
+                .unwrap();
+            assert_eq!(err.exit_code(), expected_code);
+        }
     }
 }
