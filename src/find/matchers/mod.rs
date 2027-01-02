@@ -245,6 +245,14 @@ impl<'a> MatcherIO<'a> {
         let _ = writeln!(&mut stderr(), "{message}");
     }
 
+    /// Reports an error which makes going on pointless, and ends the walk.
+    #[cfg(unix)]
+    pub(super) fn report_fatal(&mut self, error: impl std::fmt::Display) {
+        self.report(format_args!("{}: {error}", crate::find::program_name()));
+        self.set_exit_code(1);
+        self.quit();
+    }
+
     /// Prompt the user and return whether they confirmed.  Delegates to
     /// `Dependencies::confirm` so that matchers stay testable without a real
     /// terminal — unit tests inject preset responses via `FakeDependencies`.
@@ -1115,7 +1123,7 @@ fn build_matcher_tree(
                     return Err(missing_argument_error(args, i).into());
                 }
                 i += 1;
-                Some(FileSystemMatcher::new(args[i].to_string()).into_box())
+                Some(FileSystemMatcher::new(args[i].to_string())?.into_box())
             }
             Predicate::Delete => {
                 // -delete implicitly requires -depth
