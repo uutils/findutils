@@ -6,13 +6,18 @@
 
 use std::sync::LazyLock;
 
-use onig::{Regex, RegexOptions, Syntax, SyntaxBehavior};
+use onig::{Regex, RegexOptions, Syntax, SyntaxBehavior, SyntaxOperator};
 
-/// Compile a glob's BRE with backslash escapes enabled inside bracket expressions.
+/// Compile a glob's BRE with backslash escapes enabled inside bracket expressions, as well as
+/// the non-greedy `*?` and the atomic group `\(?>...\)`.
 fn parse_bre(expr: &str, options: RegexOptions) -> Result<Regex, onig::Error> {
     static SYNTAX: LazyLock<Syntax> = LazyLock::new(|| {
         let mut syntax = *Syntax::posix_basic();
         syntax.enable_behavior(SyntaxBehavior::SYNTAX_BEHAVIOR_BACKSLASH_ESCAPE_IN_CC);
+        syntax.enable_operators(
+            SyntaxOperator::SYNTAX_OPERATOR_QMARK_NON_GREEDY
+                | SyntaxOperator::SYNTAX_OPERATOR_QMARK_GROUP_EFFECT,
+        );
         syntax
     });
     Regex::with_options(expr, SYNTAX.options() | options, &SYNTAX)
@@ -21,7 +26,7 @@ fn parse_bre(expr: &str, options: RegexOptions) -> Result<Regex, onig::Error> {
 /// Push a literal character outside a bracket expression, escaping it if necessary.
 fn regex_push_literal(regex: &mut String, ch: char) {
     // https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap09.html#tag_09_03_03
-    if matches!(ch, '.' | '[' | '\\' | '*' | '^' | '$') {
+    if matches!(ch, '.' | '[' | '\\' | '*' | '^' | '$' | '?') {
         regex.push('\\');
     }
     regex.push(ch);
@@ -128,15 +133,27 @@ fn extract_bracket_expr(mut pattern: &str) -> Option<(String, &str)> {
 
 /// Translate an fnmatch-style glob to a POSIX basic regex with backslash escapes
 /// enabled inside bracket expressions.
+///
+/// Each `*` but the last one only needs to reach the first match of what follows it: a later
+/// match would leave less for the rest of the glob. An atomic group keeps Oniguruma from trying
+/// the later ones too, which takes it too long with several `*` and makes it give up.
 fn glob_to_regex(pattern: &str) -> Option<String> {
     let mut regex = String::new();
+    let mut last_star = None;
 
     let mut chars = pattern.chars();
     while let Some(ch) = chars.next() {
         // https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_13
         match ch {
             '?' => regex.push('.'),
-            '*' => regex.push_str(".*"),
+            '*' => {
+                if let Some(start) = last_star {
+                    regex.replace_range(start..start + ".*".len(), r"\(?>.*?");
+                    regex.push_str(r"\)");
+                }
+                last_star = Some(regex.len());
+                regex.push_str(".*");
+            }
             '\\' => {
                 // https://pubs.opengroup.org/onlinepubs/9699919799/functions/fnmatch.html
                 //
@@ -211,11 +228,33 @@ mod tests {
     #[test]
     fn wildcards() {
         assert_glob_regex(r"foo?bar*baz", r"foo.bar.*baz");
+        assert_glob_regex(r"*foo*bar*", r"\(?>.*?foo\)\(?>.*?bar\).*");
+    }
+
+    #[rstest]
+    #[case("*a*b", "aab", true)]
+    #[case("*ab*b", "ab", false)]
+    #[case("*ab*b", "aabab", true)]
+    #[case("a*b*c", "abcbc", true)]
+    #[case("**a**", "a", true)]
+    #[case("*[ab]?*a", "bba", true)]
+    #[case(r"*\?*\?", "?a?", true)]
+    #[case(r"*\?*\?", "a?", false)]
+    fn several_stars(#[case] glob: &str, #[case] name: &str, #[case] expected: bool) {
+        assert_eq!(Pattern::new(glob, false).matches(name), expected);
+    }
+
+    #[rstest]
+    fn several_stars_long_name(#[values(false, true)] caseless: bool) {
+        let pattern = Pattern::new("backup-*-*-*-*-*.tar.gz", caseless);
+        let name = format!("backup-{}", "-".repeat(240));
+        assert!(!pattern.matches(&name));
+        assert!(pattern.matches(&format!("{name}.tar.gz")));
     }
 
     #[test]
     fn escapes() {
-        assert_glob_regex(r"fo\o\?bar\*baz\\", r"foo?bar\*baz\\");
+        assert_glob_regex(r"fo\o\?bar\*baz\\", r"foo\?bar\*baz\\");
     }
 
     #[test]
