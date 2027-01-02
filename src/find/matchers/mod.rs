@@ -232,11 +232,10 @@ impl<'a> MatcherIO<'a> {
     /// whether someone can still read it, i.e. `false` once the pipe is closed.
     pub(super) fn flush_output(&mut self) -> bool {
         let result = self.deps.get_output().borrow_mut().flush();
-        let Err(error) = result else {
-            return true;
-        };
-        self.stdout_errors.clone().handle(&error, self);
-        error.kind() != std::io::ErrorKind::BrokenPipe
+        if let Err(error) = result {
+            self.stdout_errors.clone().handle(&error, self);
+        }
+        !self.stdout_errors.closed.get()
     }
 
     /// Prints a diagnostic to stderr, after the output that precedes it. Must
@@ -261,11 +260,15 @@ impl<'a> MatcherIO<'a> {
 #[derive(Clone, Default)]
 pub(crate) struct StdoutErrors {
     reported: Rc<Cell<bool>>,
+    /// Whether a write found the pipe closed. A later flush may have nothing
+    /// left to write, and so succeed.
+    closed: Rc<Cell<bool>>,
 }
 
 impl StdoutErrors {
     pub(crate) fn handle(&self, error: &std::io::Error, matcher_io: &mut MatcherIO) {
         if error.kind() == std::io::ErrorKind::BrokenPipe {
+            self.closed.set(true);
             matcher_io.quit();
             return;
         }
