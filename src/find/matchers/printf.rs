@@ -41,6 +41,8 @@ const CTIME_FORMAT: &str = "%a %b %e %H:%M:%S.%9f0 %Y";
 enum TimeFormat {
     /// Seconds since the epoch, as a float w/ nanosecond part.
     SinceEpoch,
+    /// Whole seconds since the epoch, rounded down even before 1970.
+    EpochSeconds,
     /// Follow strftime-compatible syntax
     Strftime(String),
     /// A conversion strftime does not know: printed as written, like GNU find.
@@ -50,7 +52,7 @@ enum TimeFormat {
 impl TimeFormat {
     fn apply(&self, time: SystemTime) -> Result<Cow<'static, str>, Box<dyn Error>> {
         let formatted = match self {
-            Self::SinceEpoch => {
+            Self::SinceEpoch | Self::EpochSeconds => {
                 let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
                     Ok(duration) => i128::try_from(duration.as_nanos())?,
                     Err(error) => -i128::try_from(error.duration().as_nanos())?,
@@ -58,6 +60,9 @@ impl TimeFormat {
                 // GNU prints signed whole seconds with a nonnegative fraction,
                 // so half a second before the epoch is -1.5000000000.
                 let seconds = nanos.div_euclid(1_000_000_000);
+                if matches!(self, Self::EpochSeconds) {
+                    return Ok(seconds.to_string().into());
+                }
                 let fraction = nanos.rem_euclid(1_000_000_000);
                 format!("{seconds}.{fraction:09}0")
             }
@@ -276,6 +281,7 @@ impl FormatStringParser<'_> {
         }
         match self.advance_one()? {
             '@' => Ok(TimeFormat::SinceEpoch),
+            's' => Ok(TimeFormat::EpochSeconds),
             '+' => Ok(TimeFormat::Strftime("%Y-%m-%d+%H:%M:%S.%9f0".to_string())),
             'S' => Ok(TimeFormat::Strftime("%S.%9f0".to_string())),
             // Like %S, the seconds of %T and %X carry the same fraction.
@@ -283,8 +289,8 @@ impl FormatStringParser<'_> {
             // The conversions of glibc's strftime. Others (jiff has extras
             // such as %q and %f) are printed as written, like GNU find.
             c @ ('a' | 'A' | 'b' | 'B' | 'c' | 'C' | 'd' | 'D' | 'e' | 'F' | 'g' | 'G' | 'h'
-            | 'H' | 'I' | 'j' | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 's'
-            | 't' | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z' | '%') => {
+            | 'H' | 'I' | 'j' | 'k' | 'l' | 'm' | 'M' | 'n' | 'p' | 'P' | 'r' | 'R' | 't'
+            | 'u' | 'U' | 'V' | 'w' | 'W' | 'x' | 'y' | 'Y' | 'z' | 'Z' | '%') => {
                 Ok(TimeFormat::Strftime(format!("%{c}")))
             }
             c => Ok(TimeFormat::Literal(format!("%{c}"))),
@@ -1714,6 +1720,9 @@ mod tests {
 
     #[test]
     fn test_time_format_since_epoch() {
+        let seconds = FormatStringParser { string: "s" }
+            .parse_time_specifier('T')
+            .unwrap();
         for (offset, expected) in [
             (-2_500_000_000_i64, "-3.5000000000"),
             (-1_999_999_900, "-2.0000001000"),
@@ -1735,6 +1744,11 @@ mod tests {
                 TimeFormat::SinceEpoch.apply(time).unwrap(),
                 expected,
                 "offset: {offset} ns"
+            );
+            assert_eq!(
+                seconds.apply(time).unwrap(),
+                expected.split_once('.').unwrap().0,
+                "%Ts at offset: {offset} ns"
             );
         }
     }
