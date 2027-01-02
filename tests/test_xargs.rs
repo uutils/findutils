@@ -668,6 +668,16 @@ fn xargs_replacement_size_uses_the_actual_argv() {
 }
 
 #[test]
+fn xargs_replace_runs_the_lines_before_one_that_exceeds_max_chars() {
+    ucmd()
+        .args(&["-I", "{}", "-x", "-s", "20", "echo", "{}"])
+        .pipe_in(format!("short\n{}\nlast\n", "a".repeat(30)))
+        .fails_with_code(1)
+        .stdout_is("short\n")
+        .stderr_contains("Argument too large");
+}
+
+#[test]
 fn xargs_replacement_defers_command_limits_until_input() {
     for command in [vec!["echo", "{}"], vec![]] {
         for input in ["", "\n", "x\n"] {
@@ -729,6 +739,47 @@ fn xargs_exec_stdin_open() {
         result.stdout_str(),
         "stdin=test\nargs=\n--print_stdin\n--no_print_cwd\na\nb\nc\n",
     );
+}
+
+#[test]
+fn xargs_runs_a_complete_command_before_more_input_arrives() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    for (options, input, expected) in [
+        (&["-n1", "echo"][..], "a\n", "a\n"),
+        (&["-n2", "echo"], "a b\n", "a b\n"),
+        (&["-L1", "echo"], "a b\n", "a b\n"),
+        (&["-I{}", "echo", "<{}>"], "a b\n", "<a b>\n"),
+        (&["-P2", "-n1", "echo"], "a\n", "a\n"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_xargs"))
+            .args(options)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            sender.send(line).unwrap();
+            let mut rest = String::new();
+            stdout.read_line(&mut rest).unwrap();
+            rest
+        });
+        let line = receiver.recv_timeout(Duration::from_secs(10));
+        drop(stdin);
+
+        assert_eq!(line.as_deref(), Ok(expected), "{options:?}");
+        assert_eq!(reader.join().unwrap(), "", "{options:?}");
+        assert!(child.wait().unwrap().success(), "{options:?}");
+    }
 }
 
 #[test]
